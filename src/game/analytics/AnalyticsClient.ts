@@ -36,7 +36,11 @@ export class AnalyticsClient {
     this.sessionId =
       typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
         ? crypto.randomUUID()
-        : `sess_${Math.random().toString(36).slice(2, 10)}`;
+        : typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function"
+          ? `sess_${Array.from(crypto.getRandomValues(new Uint8Array(16)))
+              .map((b) => b.toString(16).padStart(2, "0"))
+              .join("")}`
+          : "sess_fallback";
   }
 
   public setLocale(next: LocaleCode): void {

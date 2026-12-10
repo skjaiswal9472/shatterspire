@@ -98,7 +98,15 @@ export function verifySameOriginRequest(req: Request): { ok: boolean; reason?: s
   }
 
   const origin = req.headers.get("origin");
-  const host = req.headers.get("x-forwarded-host") ?? req.headers.get("host");
+  let fallbackUrlHost: string | null = null;
+  if (origin && req.url) {
+    try {
+      fallbackUrlHost = new URL(req.url).host;
+    } catch {
+      fallbackUrlHost = null;
+    }
+  }
+  const host = req.headers.get("x-forwarded-host") ?? req.headers.get("host") ?? fallbackUrlHost;
   if (origin && host) {
     try {
       const originHost = new URL(origin).host.toLowerCase();

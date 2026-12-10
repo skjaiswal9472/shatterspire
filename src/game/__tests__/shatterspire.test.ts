@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { NextResponse } from "next/server";
+import { POST as feedbackPost } from "@/app/api/feedback/route";
+import { POST as shopPost } from "@/app/api/shop/route";
 import { detectRecommendedGraphics, GRAPHICS_PRESETS } from "@/game/config/graphics";
 import { getMissionById, isMissionUnlocked, MISSIONS } from "@/game/config/missions";
 import { computePlayerStats } from "@/game/config/relics";
@@ -604,5 +606,80 @@ describe("Application & API Security Controls", () => {
       signature: sig,
     });
     expect(badMission.ok).toBe(false);
+  });
+
+  it("enforces /api/feedback validation and CSRF origin checks", async () => {
+    const crossSite = await feedbackPost(
+      new Request("https://shatterspire.vercel.app/api/feedback", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin: "https://evil.example",
+        },
+        body: JSON.stringify({ category: "bug", rating: 4, message: "Blocked request" }),
+      }),
+    );
+    expect(crossSite.status).toBe(403);
+
+    const tooShort = await feedbackPost(
+      new Request("https://shatterspire.vercel.app/api/feedback", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin: "https://shatterspire.vercel.app",
+        },
+        body: JSON.stringify({ category: "idea", rating: 5, message: "hi", locale: "en" }),
+      }),
+    );
+    expect(tooShort.status).toBe(400);
+
+    const valid = await feedbackPost(
+      new Request("https://shatterspire.vercel.app/api/feedback", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin: "https://shatterspire.vercel.app",
+        },
+        body: JSON.stringify({
+          category: "idea",
+          rating: 5,
+          message: "Great <b>game</b>! Super smooth.",
+          locale: "en",
+        }),
+      }),
+    );
+    expect(valid.status).toBe(200);
+    const payload = (await valid.json()) as { ok: boolean; id: string };
+    expect(payload.ok).toBe(true);
+    expect(payload.id).toMatch(/^fb_/);
+  });
+
+  it("enforces /api/shop idempotency and server-side purchase validation", async () => {
+    const txId = `tx_test_${Date.now().toString(36)}`;
+    const makeReq = (body: Record<string, unknown>, cookie?: string) =>
+      new Request("https://shatterspire.vercel.app/api/shop", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin: "https://shatterspire.vercel.app",
+          ...(cookie ? { cookie } : {}),
+        },
+        body: JSON.stringify(body),
+      });
+
+    const firstRes = await shopPost(
+      makeReq({ transactionId: txId, action: "buy_or_upgrade_item", targetId: "wpn_wood" }),
+    );
+    expect(firstRes.status).toBe(200);
+    const setCookie = firstRes.headers.get("set-cookie")?.split(";")[0];
+    expect(setCookie).toContain("ss_sid=");
+
+    const dupRes = await shopPost(
+      makeReq(
+        { transactionId: txId, action: "buy_or_upgrade_item", targetId: "wpn_wood" },
+        setCookie,
+      ),
+    );
+    expect(dupRes.status).toBe(409);
   });
 });

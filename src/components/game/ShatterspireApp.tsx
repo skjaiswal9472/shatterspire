@@ -513,16 +513,18 @@ export function ShatterspireApp() {
     [syncShopTransaction, showToast],
   );
 
-  // Close any open hub modal cleanly with Escape key
+  // Close any open hub modal cleanly with Escape key without bubbling to arena pause/resume
   useEffect(() => {
     if (hubModal === "none") return;
     const onModalEscape = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopImmediatePropagation();
         setHubModal("none");
       }
     };
-    window.addEventListener("keydown", onModalEscape);
-    return () => window.removeEventListener("keydown", onModalEscape);
+    window.addEventListener("keydown", onModalEscape, { capture: true });
+    return () => window.removeEventListener("keydown", onModalEscape, { capture: true });
   }, [hubModal]);
 
   const dailyReady = canClaimDailyLogin(profile);

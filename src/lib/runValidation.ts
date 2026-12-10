@@ -1,4 +1,7 @@
+import { MISSIONS } from "@/game/config/missions";
 import type { RelicId, RunSubmissionPayload } from "@/game/types";
+
+const VALID_MISSION_IDS = new Set(MISSIONS.map((m) => m.id));
 
 const VALID_RELICS = new Set<RelicId>([
   "echo_blades",
@@ -48,7 +51,13 @@ export function validateRunPayload(payload: RunSubmissionPayload): ValidationRes
   if (!payload || typeof payload !== "object") {
     return { ok: false, reason: "invalid_payload" };
   }
-  if (!payload.runNonce || payload.runNonce.length < 6) {
+  if (
+    payload.missionId !== undefined &&
+    (typeof payload.missionId !== "string" || !VALID_MISSION_IDS.has(payload.missionId))
+  ) {
+    return { ok: false, reason: "invalid_mission" };
+  }
+  if (!payload.runNonce || typeof payload.runNonce !== "string" || payload.runNonce.length < 6 || payload.runNonce.length > 64) {
     return { ok: false, reason: "missing_nonce" };
   }
   if (payload.outcome !== "victory" && payload.outcome !== "defeat") {
@@ -70,10 +79,20 @@ export function validateRunPayload(payload: RunSubmissionPayload): ValidationRes
   ) {
     return { ok: false, reason: "invalid_perfect_dashes" };
   }
+  if (
+    payload.maxCombo !== undefined &&
+    (!Number.isFinite(payload.maxCombo) || payload.maxCombo < 0 || payload.maxCombo > payload.kills * 20 + 50)
+  ) {
+    return { ok: false, reason: "invalid_combo" };
+  }
   if (!Number.isFinite(payload.durationMs) || payload.durationMs < 500 || payload.durationMs > 7_200_000) {
     return { ok: false, reason: "invalid_duration" };
   }
-  if (!Array.isArray(payload.relics) || payload.relics.some((r) => !VALID_RELICS.has(r))) {
+  if (
+    !Array.isArray(payload.relics) ||
+    payload.relics.length > 12 ||
+    payload.relics.some((r) => !VALID_RELICS.has(r))
+  ) {
     return { ok: false, reason: "invalid_relics" };
   }
   const maxPlausibleScore =

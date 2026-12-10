@@ -181,12 +181,12 @@ export function ShatterspireApp() {
   const profileRef = useRef(profile);
   profileRef.current = profile;
 
-  const persistProfile = useCallback((next: PlayerProfile) => {
+  const persistProfile = useCallback((next: PlayerProfile, syncToServer = true) => {
     setProfile(next);
     profileRef.current = next;
     saveLocalProfile(next);
     engineRef.current?.setProfile(next);
-    if (typeof fetch !== "undefined") {
+    if (syncToServer && typeof fetch !== "undefined") {
       void fetch("/api/profile", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -194,6 +194,23 @@ export function ShatterspireApp() {
       }).catch(() => {});
     }
   }, []);
+
+  const syncShopTransaction = useCallback(
+    (next: PlayerProfile, payload: Record<string, unknown>) => {
+      persistProfile(next, false);
+      if (typeof fetch === "undefined") return;
+      const transactionId =
+        typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+          ? crypto.randomUUID()
+          : `tx_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+      void fetch("/api/shop", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ transactionId, ...payload }),
+      }).catch(() => {});
+    },
+    [persistProfile],
+  );
 
   const showToast = useCallback((msg: string) => {
     setToastMsg(msg);
@@ -354,28 +371,28 @@ export function ShatterspireApp() {
     const res = claimDailyLogin(profileRef.current);
     if (!res.ok) return;
     engineRef.current?.sound.playReward();
-    persistProfile(res.profile);
+    syncShopTransaction(res.profile, { action: "claim_daily" });
     if (res.reward) {
       showToast(`+${res.reward.gold} Gold, +${res.reward.gems} Gems!`);
     }
-  }, [persistProfile, showToast]);
+  }, [syncShopTransaction, showToast]);
 
   const handleBuyOrUpgradeItem = useCallback(
     (itemId: string) => {
       const res = buyOrUpgradeItem(profileRef.current, itemId);
       if (!res.ok) return;
       engineRef.current?.sound.playReward();
-      persistProfile(res.profile);
+      syncShopTransaction(res.profile, { action: "buy_or_upgrade_item", targetId: itemId });
     },
-    [persistProfile],
+    [syncShopTransaction],
   );
 
   const handleEquipItem = useCallback(
     (itemId: string) => {
       const next = equipItem(profileRef.current, itemId);
-      persistProfile(next);
+      syncShopTransaction(next, { action: "equip_item", targetId: itemId });
     },
-    [persistProfile],
+    [syncShopTransaction],
   );
 
   const handleBuyOrEquipSkin = useCallback(
@@ -383,9 +400,9 @@ export function ShatterspireApp() {
       const res = buyOrEquipSkin(profileRef.current, skinId);
       if (!res.ok) return;
       engineRef.current?.sound.playReward();
-      persistProfile(res.profile);
+      syncShopTransaction(res.profile, { action: "buy_or_equip_skin", targetId: skinId });
     },
-    [persistProfile],
+    [syncShopTransaction],
   );
 
   const handleBuyOrUpgradeSkill = useCallback(
@@ -398,10 +415,10 @@ export function ShatterspireApp() {
         return;
       }
       engineRef.current?.sound.playLevelUp();
-      persistProfile(res.profile);
+      syncShopTransaction(res.profile, { action: "buy_or_upgrade_skill", targetId: skillId });
       showToast(translate(localeRef.current, "shop.purchased_toast"));
     },
-    [persistProfile, showToast],
+    [syncShopTransaction, showToast],
   );
 
   const handleBuyCharacter = useCallback(
@@ -414,10 +431,10 @@ export function ShatterspireApp() {
         return;
       }
       engineRef.current?.sound.playReward();
-      persistProfile(res.profile);
+      syncShopTransaction(res.profile, { action: "buy_character", targetId: charId });
       showToast(translate(localeRef.current, "shop.purchased_toast"));
     },
-    [persistProfile, showToast],
+    [syncShopTransaction, showToast],
   );
 
   const handleEquipCharacter = useCallback(
@@ -425,9 +442,9 @@ export function ShatterspireApp() {
       const res = equipCharacter(profileRef.current, charId);
       if (!res.ok) return;
       engineRef.current?.sound.playUiClick();
-      persistProfile(res.profile);
+      syncShopTransaction(res.profile, { action: "equip_character", targetId: charId });
     },
-    [persistProfile],
+    [syncShopTransaction],
   );
 
   const handleUpgradeWeaponStat = useCallback(
@@ -440,10 +457,14 @@ export function ShatterspireApp() {
         return;
       }
       engineRef.current?.sound.playReward();
-      persistProfile(res.profile);
+      syncShopTransaction(res.profile, {
+        action: "upgrade_weapon_stat",
+        targetId: weaponId,
+        track,
+      });
       showToast(translate(localeRef.current, "shop.upgraded_toast"));
     },
-    [persistProfile, showToast],
+    [syncShopTransaction, showToast],
   );
 
   const handleClaimAchievement = useCallback(
@@ -451,10 +472,10 @@ export function ShatterspireApp() {
       const res = claimAchievement(profileRef.current, achId);
       if (!res.ok) return;
       engineRef.current?.sound.playAchievement();
-      persistProfile(res.profile);
+      syncShopTransaction(res.profile, { action: "claim_achievement", targetId: achId });
       showToast(translate(localeRef.current, "common.claimed"));
     },
-    [persistProfile, showToast],
+    [syncShopTransaction, showToast],
   );
 
   const dailyReady = canClaimDailyLogin(profile);

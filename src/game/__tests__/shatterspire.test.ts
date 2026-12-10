@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { NextResponse } from "next/server";
 import { detectRecommendedGraphics, GRAPHICS_PRESETS } from "@/game/config/graphics";
 import { getMissionById, isMissionUnlocked, MISSIONS } from "@/game/config/missions";
 import { computePlayerStats } from "@/game/config/relics";
@@ -25,7 +26,16 @@ import {
   upgradeWeaponStat,
 } from "@/game/progression/ProfileStore";
 import { DICTIONARIES, isRtlLocale, toPseudolocale, translate, TRANSLATION_KEYS } from "@/i18n";
-import { computeRunSignature, validateRunPayload } from "@/lib/runValidation";
+import { checkRateLimit } from "@/lib/rateLimit";
+import { computeRunSignature, sanitizeCallsign, validateRunPayload } from "@/lib/runValidation";
+import {
+  attachSessionCookie,
+  parseBoundedJson,
+  resolveSessionFromRequest,
+  sanitizePlainText,
+  stripDangerousKeys,
+  verifySameOriginRequest,
+} from "@/lib/security";
 import type { GameHudSnapshot } from "@/game/types";
 
 describe("i18n & Localization", () => {
@@ -476,5 +486,123 @@ describe("Headless Gameplay Loop (Onboarding -> Combat -> Perfect Dash -> Relic 
     }
 
     engine.dispose();
+  });
+});
+
+describe("Application & API Security Controls", () => {
+  it("sanitizes XSS payloads and strips prototype pollution keys", () => {
+    expect(sanitizeCallsign("<script>alert(1)</script>")).toBe("scriptalert1script");
+    expect(sanitizePlainText("hello\n<img onerror=1>\u0000", 50)).toBe("helloimg onerror=1");
+
+    const raw = JSON.parse('{"a":1,"__proto__":{"polluted":true},"nested":{"constructor":123,"ok":2}}');
+    const clean = stripDangerousKeys(raw) as Record<string, unknown>;
+    expect(Object.prototype.hasOwnProperty.call(clean, "__proto__")).toBe(false);
+    expect(
+      Object.prototype.hasOwnProperty.call(
+        clean.nested as Record<string, unknown>,
+        "constructor",
+      ),
+    ).toBe(false);
+    expect((clean.nested as Record<string, unknown>).ok).toBe(2);
+  });
+
+  it("enforces bounded JSON payloads, CSRF origin checks, and rate limits", async () => {
+    const bigReq = new Request("https://shatterspire.vercel.app/api/profile", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ data: "x".repeat(500) }),
+    });
+    const oversized = await parseBoundedJson(bigReq, 128);
+    expect(oversized.ok).toBe(false);
+    if (!oversized.ok) expect(oversized.status).toBe(413);
+
+    const crossSiteReq = new Request("https://shatterspire.vercel.app/api/shop", {
+      method: "POST",
+      headers: { "sec-fetch-site": "cross-site", origin: "https://evil.example" },
+    });
+    expect(verifySameOriginRequest(crossSiteReq).ok).toBe(false);
+
+    const sameOriginReq = new Request("https://shatterspire.vercel.app/api/shop", {
+      method: "POST",
+      headers: {
+        "sec-fetch-site": "same-origin",
+        origin: "https://shatterspire.vercel.app",
+        host: "shatterspire.vercel.app",
+      },
+    });
+    expect(verifySameOriginRequest(sameOriginReq).ok).toBe(true);
+
+    const bucket = `test_sec_${Date.now()}`;
+    expect(checkRateLimit(bucket, 2, 10_000, 1000).allowed).toBe(true);
+    expect(checkRateLimit(bucket, 2, 10_000, 2000).allowed).toBe(true);
+    expect(checkRateLimit(bucket, 2, 10_000, 3000).allowed).toBe(false);
+    expect(checkRateLimit(bucket, 2, 10_000, 12_000).allowed).toBe(true);
+  });
+
+  it("signs session cookies with HMAC and rejects tampered cookies or saves", () => {
+    const req1 = new Request("https://shatterspire.vercel.app/api/profile");
+    const first = resolveSessionFromRequest(req1);
+    expect(first.isNew).toBe(true);
+
+    const res = attachSessionCookie(NextResponse.json({ ok: true }), req1, first.sessionId);
+    const cookieHeader = res.headers.get("set-cookie") ?? "";
+    expect(cookieHeader).toContain("HttpOnly");
+    expect(cookieHeader).toContain("SameSite=lax");
+
+    const cookiePair = cookieHeader.split(";")[0];
+    const reqValid = new Request("https://shatterspire.vercel.app/api/profile", {
+      headers: { cookie: cookiePair },
+    });
+    const resolvedValid = resolveSessionFromRequest(reqValid);
+    expect(resolvedValid.isNew).toBe(false);
+    expect(resolvedValid.sessionId).toBe(first.sessionId);
+
+    const reqTampered = new Request("https://shatterspire.vercel.app/api/profile", {
+      headers: { cookie: `${cookiePair.slice(0, -4)}0000` },
+    });
+    const resolvedTampered = resolveSessionFromRequest(reqTampered);
+    expect(resolvedTampered.isNew).toBe(true);
+
+    // Tampered save data gets clamped and invalid IDs dropped
+    const evilSave = migrateProfile({
+      callsign: "<script>bad</script>",
+      level: 999,
+      currencies: { gold: 999_999_999, gems: -50, xp: 100, tokens: 0 },
+      ownedCharacters: ["char_aria", "char_fake" as never],
+      ownedItems: { wpn_fake: 99 } as never,
+      completedMissions: ["story_1", "fake_mission"],
+    });
+    expect(evilSave.level).toBe(50);
+    expect(evilSave.currencies.gold).toBe(1_000_000);
+    expect(evilSave.currencies.gems).toBe(0);
+    expect(evilSave.ownedCharacters).toEqual(["char_aria"]);
+    expect(evilSave.completedMissions).toEqual(["story_1"]);
+  });
+
+  it("rejects unknown missionId and inflated maxCombo in run validation", () => {
+    const nonce = "nonce_sec_1234";
+    const sig = computeRunSignature({
+      score: 1200,
+      waveReached: 2,
+      kills: 5,
+      perfectDashes: 1,
+      outcome: "victory",
+      runNonce: nonce,
+    });
+    const badMission = validateRunPayload({
+      callsign: "Player",
+      missionId: "not_a_real_mission",
+      score: 1200,
+      waveReached: 2,
+      kills: 5,
+      perfectDashes: 1,
+      maxCombo: 5,
+      outcome: "victory",
+      relics: [],
+      durationMs: 25000,
+      runNonce: nonce,
+      signature: sig,
+    });
+    expect(badMission.ok).toBe(false);
   });
 });

@@ -1,6 +1,8 @@
 import {
   ACHIEVEMENT_CATALOG,
+  CHARACTER_CATALOG,
   DAILY_CALENDAR_REWARDS,
+  EQUIPMENT_CATALOG,
   getCharacterById,
   getDefaultWeaponUpgrades,
   getEquipmentById,
@@ -11,9 +13,10 @@ import {
   getWeaponUpgrades,
   MAX_WEAPON_UPGRADE_LEVEL,
   SKILL_TREE,
+  SKIN_CATALOG,
   xpRequiredForLevel,
 } from "@/game/config/catalog";
-import { getMissionById } from "@/game/config/missions";
+import { getMissionById, MISSIONS } from "@/game/config/missions";
 import type {
   AchievementDefinition,
   CharacterId,
@@ -24,6 +27,23 @@ import type {
 } from "@/game/types";
 
 const PROFILE_STORAGE_KEY = "shatterspire_profile_v1";
+const VALID_CHARACTER_IDS = new Set(CHARACTER_CATALOG.map((c) => c.id));
+const VALID_EQUIPMENT_IDS = new Set(EQUIPMENT_CATALOG.map((e) => e.id));
+const VALID_SKIN_IDS = new Set(SKIN_CATALOG.map((s) => s.id));
+const VALID_SKILL_IDS = new Set(SKILL_TREE.map((s) => s.id));
+const VALID_MISSION_IDS = new Set(MISSIONS.map((m) => m.id));
+const VALID_ACH_IDS = new Set(ACHIEVEMENT_CATALOG.map((a) => a.id));
+
+function clampSafeInt(val: unknown, min: number, max: number, fallback: number): number {
+  if (typeof val !== "number" || !Number.isFinite(val)) return fallback;
+  return Math.max(min, Math.min(max, Math.floor(val)));
+}
+
+function sanitizeSafeCallsign(raw: unknown): string {
+  if (typeof raw !== "string") return "Hero";
+  const cleaned = raw.replace(/[^\p{L}\p{N}_\- ]/gu, "").trim().slice(0, 18);
+  return cleaned.length >= 2 ? cleaned : "Hero";
+}
 
 export function createDefaultProfile(): PlayerProfile {
   return {
@@ -83,55 +103,133 @@ export function migrateProfile(raw: Partial<PlayerProfile> | null | undefined): 
   const base = createDefaultProfile();
   if (!raw || typeof raw !== "object") return base;
 
-  const unlockedSkills = Array.isArray(raw.unlockedSkills) ? [...raw.unlockedSkills] : [];
-  const skillLevels: Partial<Record<SkillId, number>> = { ...(raw.skillLevels ?? {}) };
-  for (const sId of unlockedSkills) {
-    if (!skillLevels[sId] || skillLevels[sId]! < 1) {
+  const unlockedSkills: SkillId[] = Array.isArray(raw.unlockedSkills)
+    ? [...new Set(raw.unlockedSkills.filter((s): s is SkillId => VALID_SKILL_IDS.has(s)))]
+    : [];
+  const skillLevels: Partial<Record<SkillId, number>> = {};
+  for (const sId of VALID_SKILL_IDS) {
+    const def = getSkillById(sId);
+    const maxLv = def?.maxLevel ?? 5;
+    const rawLv = raw.skillLevels?.[sId];
+    if (typeof rawLv === "number" && Number.isFinite(rawLv) && rawLv >= 1) {
+      skillLevels[sId] = Math.min(maxLv, Math.floor(rawLv));
+      if (!unlockedSkills.includes(sId)) unlockedSkills.push(sId);
+    } else if (unlockedSkills.includes(sId)) {
       skillLevels[sId] = 1;
     }
   }
 
-  const ownedCharacters: CharacterId[] =
-    Array.isArray(raw.ownedCharacters) && raw.ownedCharacters.length > 0
-      ? [...new Set<CharacterId>(["char_aria", ...raw.ownedCharacters])]
-      : base.ownedCharacters;
+  const ownedCharacters: CharacterId[] = Array.isArray(raw.ownedCharacters)
+    ? [
+        ...new Set<CharacterId>([
+          "char_aria",
+          ...raw.ownedCharacters.filter((c): c is CharacterId => VALID_CHARACTER_IDS.has(c)),
+        ]),
+      ]
+    : base.ownedCharacters;
   const equippedCharacter: CharacterId =
     raw.equippedCharacter && ownedCharacters.includes(raw.equippedCharacter)
       ? raw.equippedCharacter
       : "char_aria";
 
-  const ownedItems = { ...base.ownedItems, ...(raw.ownedItems ?? {}) };
-  const weaponUpgrades = { ...base.weaponUpgrades, ...(raw.weaponUpgrades ?? {}) };
-  for (const itemId of Object.keys(ownedItems)) {
-    if (itemId.startsWith("wpn_") && !weaponUpgrades[itemId]) {
-      weaponUpgrades[itemId] = getDefaultWeaponUpgrades();
+  const ownedItems: Record<string, number> = { ...base.ownedItems };
+  if (raw.ownedItems && typeof raw.ownedItems === "object") {
+    for (const [id, lv] of Object.entries(raw.ownedItems)) {
+      if (VALID_EQUIPMENT_IDS.has(id)) {
+        ownedItems[id] = clampSafeInt(lv, 1, 5, 1);
+      }
     }
   }
+
+  const weaponUpgrades = { ...base.weaponUpgrades };
+  for (const itemId of Object.keys(ownedItems)) {
+    if (itemId.startsWith("wpn_")) {
+      const incoming = raw.weaponUpgrades?.[itemId];
+      weaponUpgrades[itemId] = {
+        damage: clampSafeInt(incoming?.damage, 0, MAX_WEAPON_UPGRADE_LEVEL, 0),
+        speed: clampSafeInt(incoming?.speed, 0, MAX_WEAPON_UPGRADE_LEVEL, 0),
+        crit: clampSafeInt(incoming?.crit, 0, MAX_WEAPON_UPGRADE_LEVEL, 0),
+        special: clampSafeInt(incoming?.special, 0, MAX_WEAPON_UPGRADE_LEVEL, 0),
+      };
+    }
+  }
+
+  const equipped = {
+    weapon:
+      raw.equipped?.weapon && ownedItems[raw.equipped.weapon]
+        ? raw.equipped.weapon
+        : base.equipped.weapon,
+    armor:
+      raw.equipped?.armor && ownedItems[raw.equipped.armor]
+        ? raw.equipped.armor
+        : base.equipped.armor,
+    charm:
+      raw.equipped?.charm && ownedItems[raw.equipped.charm]
+        ? raw.equipped.charm
+        : base.equipped.charm,
+  };
+
+  const ownedSkins = Array.isArray(raw.ownedSkins)
+    ? [...new Set(["skin_azure", ...raw.ownedSkins.filter((s) => VALID_SKIN_IDS.has(s))])]
+    : base.ownedSkins;
+  const equippedSkin =
+    raw.equippedSkin && ownedSkins.includes(raw.equippedSkin) ? raw.equippedSkin : "skin_azure";
 
   return {
     ...base,
     ...raw,
     version: 2,
+    callsign: sanitizeSafeCallsign(raw.callsign),
+    level: clampSafeInt(raw.level, 1, 50, 1),
+    skillPoints: clampSafeInt(raw.skillPoints, 0, 100, 0),
     currencies: {
-      gold: Math.max(0, Math.floor(raw.currencies?.gold ?? base.currencies.gold)),
-      gems: Math.max(0, Math.floor(raw.currencies?.gems ?? base.currencies.gems)),
-      xp: Math.max(0, Math.floor(raw.currencies?.xp ?? base.currencies.xp)),
-      tokens: Math.max(0, Math.floor(raw.currencies?.tokens ?? base.currencies.tokens)),
+      gold: clampSafeInt(raw.currencies?.gold, 0, 1_000_000, base.currencies.gold),
+      gems: clampSafeInt(raw.currencies?.gems, 0, 100_000, base.currencies.gems),
+      xp: clampSafeInt(raw.currencies?.xp, 0, 500_000, base.currencies.xp),
+      tokens: clampSafeInt(raw.currencies?.tokens, 0, 10_000, base.currencies.tokens),
     },
     ownedCharacters,
     equippedCharacter,
     ownedItems,
     weaponUpgrades,
-    equipped: { ...base.equipped, ...(raw.equipped ?? {}) },
-    ownedSkins: Array.isArray(raw.ownedSkins) && raw.ownedSkins.length > 0 ? raw.ownedSkins : base.ownedSkins,
+    equipped,
+    ownedSkins,
+    equippedSkin,
+    activeMissionId:
+      raw.activeMissionId && VALID_MISSION_IDS.has(raw.activeMissionId)
+        ? raw.activeMissionId
+        : base.activeMissionId,
     unlockedSkills,
     skillLevels,
-    completedMissions: Array.isArray(raw.completedMissions) ? raw.completedMissions : [],
-    perfectMissions: Array.isArray(raw.perfectMissions) ? raw.perfectMissions : [],
-    claimedAchievements: Array.isArray(raw.claimedAchievements) ? raw.claimedAchievements : [],
-    dailyCompletions: raw.dailyCompletions ?? {},
-    weeklyCompletions: raw.weeklyCompletions ?? {},
-    stats: { ...base.stats, ...(raw.stats ?? {}) },
+    completedMissions: Array.isArray(raw.completedMissions)
+      ? [...new Set(raw.completedMissions.filter((m) => VALID_MISSION_IDS.has(m)))]
+      : [],
+    perfectMissions: Array.isArray(raw.perfectMissions)
+      ? [...new Set(raw.perfectMissions.filter((m) => VALID_MISSION_IDS.has(m)))]
+      : [],
+    claimedAchievements: Array.isArray(raw.claimedAchievements)
+      ? [...new Set(raw.claimedAchievements.filter((a) => VALID_ACH_IDS.has(a)))]
+      : [],
+    loginStreak: clampSafeInt(raw.loginStreak, 0, 365, 0),
+    dailyCompletions:
+      raw.dailyCompletions && typeof raw.dailyCompletions === "object"
+        ? raw.dailyCompletions
+        : {},
+    weeklyCompletions:
+      raw.weeklyCompletions && typeof raw.weeklyCompletions === "object"
+        ? raw.weeklyCompletions
+        : {},
+    stats: {
+      totalKills: clampSafeInt(raw.stats?.totalKills, 0, 1_000_000, 0),
+      totalSuperDodges: clampSafeInt(raw.stats?.totalSuperDodges, 0, 100_000, 0),
+      totalRuns: clampSafeInt(raw.stats?.totalRuns, 0, 100_000, 0),
+      totalVictories: clampSafeInt(raw.stats?.totalVictories, 0, 100_000, 0),
+      bossesDefeated: clampSafeInt(raw.stats?.bossesDefeated, 0, 50_000, 0),
+      collectiblesFound: clampSafeInt(raw.stats?.collectiblesFound, 0, 1_000_000, 0),
+      bestCombo: clampSafeInt(raw.stats?.bestCombo, 0, 10_000, 0),
+      bestScore: clampSafeInt(raw.stats?.bestScore, 0, 2_000_000, 0),
+      secretCleared: clampSafeInt(raw.stats?.secretCleared, 0, 10_000, 0),
+    },
     history: Array.isArray(raw.history) ? raw.history.slice(0, 25) : [],
   };
 }

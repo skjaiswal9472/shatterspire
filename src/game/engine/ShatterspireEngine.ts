@@ -334,7 +334,14 @@ export class ShatterspireEngine {
   }
 
   private generateNonce(): string {
-    return `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+    if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+      return `run_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
+    }
+    if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+      const bytes = crypto.getRandomValues(new Uint8Array(10));
+      return `run_${Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("")}`;
+    }
+    return `run_${Date.now().toString(36)}_fallback`;
   }
 
   private initThree(container: HTMLElement): void {

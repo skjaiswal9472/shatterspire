@@ -63,7 +63,7 @@ export async function readServerProfile(sessionId?: string): Promise<PlayerProfi
   const sessionPath = sessionId ? resolveSessionProfilePath(sessionId) : null;
   const targetFile = sessionPath ?? PROFILE_FILE;
   try {
-    const raw = await fs.readFile(targetFile, "utf8");
+    const raw = await fs.readFile(/*turbopackIgnore: true*/ targetFile, "utf8");
     return JSON.parse(raw) as PlayerProfile;
   } catch {
     return null;
@@ -78,7 +78,7 @@ export async function writeServerProfile(
   const sessionPath = sessionId ? resolveSessionProfilePath(sessionId) : null;
   if (sessionPath) {
     await fs.mkdir(PROFILES_DIR, { recursive: true });
-    await fs.writeFile(sessionPath, JSON.stringify(profile, null, 2), "utf8");
+    await fs.writeFile(/*turbopackIgnore: true*/ sessionPath, JSON.stringify(profile, null, 2), "utf8");
     return;
   }
   await fs.writeFile(PROFILE_FILE, JSON.stringify(profile, null, 2), "utf8");

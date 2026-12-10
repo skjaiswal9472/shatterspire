@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { NextResponse } from "next/server";
 import { checkRateLimit, rateLimitResponse } from "@/lib/rateLimit";
 import { sanitizeCallsign, validateRunPayload } from "@/lib/runValidation";
@@ -39,7 +40,7 @@ export async function POST(req: Request) {
   }
 
   const entry: LeaderboardEntry = {
-    id: `run_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
+    id: `run_${Date.now().toString(36)}_${crypto.randomBytes(4).toString("hex")}`,
     callsign: sanitizeCallsign(body.callsign || "Hero"),
     missionId: typeof body.missionId === "string" ? body.missionId : "story_1",
     score: Math.floor(body.score),

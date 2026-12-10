@@ -202,7 +202,9 @@ export function ShatterspireApp() {
       const transactionId =
         typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
           ? crypto.randomUUID()
-          : `tx_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+          : typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function"
+            ? `tx_${Array.from(crypto.getRandomValues(new Uint8Array(10)), (b) => b.toString(16).padStart(2, "0")).join("")}`
+            : `tx_${Date.now().toString(36)}_fallback`;
       void fetch("/api/shop", {
         method: "POST",
         headers: { "Content-Type": "application/json" },

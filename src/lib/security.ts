@@ -70,7 +70,7 @@ export function attachSessionCookie(res: NextResponse, req: Request, sessionId: 
   res.cookies.set(SESSION_COOKIE_NAME, `${sessionId}.${sig}`, {
     httpOnly: true,
     sameSite: "lax",
-    secure: isHttps || process.env.NODE_ENV === "production",
+    secure: isHttps,
     path: "/",
     maxAge: 60 * 60 * 24 * 90,
   });

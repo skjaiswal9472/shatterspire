@@ -16,7 +16,8 @@ export type HubModalState =
   | "achievements"
   | "progression"
   | "settings"
-  | "leaderboard";
+  | "leaderboard"
+  | "feedback";
 
 export type LocaleCode = "en" | "es" | "ar" | "pseudo";
 

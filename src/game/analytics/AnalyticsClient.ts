@@ -10,6 +10,8 @@ export type AnalyticsEventName =
   | "player_hit"
   | "run_end"
   | "perf_frame_drop"
+  | "perf_load"
+  | "game_error"
   | "locale_changed";
 
 export interface AnalyticsEvent {

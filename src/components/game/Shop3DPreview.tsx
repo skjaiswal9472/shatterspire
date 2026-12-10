@@ -21,7 +21,7 @@ interface Shop3DPreviewProps {
   accentColor: string;
 }
 
-export function Shop3DPreview({
+export const Shop3DPreview = React.memo(function Shop3DPreview({
   mode,
   characterId,
   weaponId,
@@ -37,7 +37,8 @@ export function Shop3DPreview({
 
     let renderer: THREE.WebGLRenderer | null = null;
     try {
-      renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+      renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: false });
+      renderer.setClearColor(0x000000, 0);
     } catch {
       setFallback(true);
       return;
@@ -112,6 +113,9 @@ export function Shop3DPreview({
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
 
+    // Render first frame synchronously to avoid blank white flash on mount
+    renderer.render(scene, camera);
+
     let raf = 0;
     let prev = performance.now();
     const tick = (now: number) => {
@@ -157,4 +161,4 @@ export function Shop3DPreview({
       </span>
     </div>
   );
-}
+});

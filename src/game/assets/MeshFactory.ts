@@ -154,6 +154,16 @@ let sharedHpBgGeo: THREE.PlaneGeometry | null = null;
 let sharedHpFillGeo: THREE.PlaneGeometry | null = null;
 let sharedHpBgMat: THREE.MeshBasicMaterial | null = null;
 let sharedEnemyLegGeo: THREE.BoxGeometry | null = null;
+let sharedWeaverCoreGeo: THREE.OctahedronGeometry | null = null;
+let sharedWeaverHaloGeo: THREE.TorusGeometry | null = null;
+let sharedShrineGeo: THREE.CylinderGeometry | null = null;
+let sharedShrineCrystalGeo: THREE.OctahedronGeometry | null = null;
+let sharedPhantomCloakGeo: THREE.ConeGeometry | null = null;
+let sharedPhantomBladeGeo: THREE.BoxGeometry | null = null;
+let sharedBossCoreGeo: THREE.CylinderGeometry | null = null;
+let sharedBossCrownGeo: THREE.TorusGeometry | null = null;
+let sharedBossWingGeo: THREE.BoxGeometry | null = null;
+let sharedBossEyeGeo: THREE.OctahedronGeometry | null = null;
 
 function ensureSharedEnemyAssets() {
   if (!sharedHpBgGeo) sharedHpBgGeo = new THREE.PlaneGeometry(1.1, 0.12);
@@ -162,7 +172,32 @@ function ensureSharedEnemyAssets() {
     sharedHpBgMat = new THREE.MeshBasicMaterial({ color: "#090d16", side: THREE.DoubleSide });
   }
   if (!sharedEnemyLegGeo) sharedEnemyLegGeo = new THREE.BoxGeometry(0.16, 0.48, 0.2);
-  return { sharedHpBgGeo, sharedHpFillGeo, sharedHpBgMat, sharedEnemyLegGeo };
+  if (!sharedWeaverCoreGeo) sharedWeaverCoreGeo = new THREE.OctahedronGeometry(0.55, 0);
+  if (!sharedWeaverHaloGeo) sharedWeaverHaloGeo = new THREE.TorusGeometry(0.75, 0.06, 8, 24);
+  if (!sharedShrineGeo) sharedShrineGeo = new THREE.CylinderGeometry(0.28, 0.62, 2.5, 4);
+  if (!sharedShrineCrystalGeo) sharedShrineCrystalGeo = new THREE.OctahedronGeometry(0.4, 0);
+  if (!sharedPhantomCloakGeo) sharedPhantomCloakGeo = new THREE.ConeGeometry(0.5, 1.5, 6);
+  if (!sharedPhantomBladeGeo) sharedPhantomBladeGeo = new THREE.BoxGeometry(0.08, 0.12, 0.9);
+  if (!sharedBossCoreGeo) sharedBossCoreGeo = new THREE.CylinderGeometry(0.95, 0.72, 2.4, 8);
+  if (!sharedBossCrownGeo) sharedBossCrownGeo = new THREE.TorusGeometry(1.15, 0.11, 8, 24);
+  if (!sharedBossWingGeo) sharedBossWingGeo = new THREE.BoxGeometry(1.5, 0.2, 0.6);
+  if (!sharedBossEyeGeo) sharedBossEyeGeo = new THREE.OctahedronGeometry(0.36, 0);
+  return {
+    sharedHpBgGeo,
+    sharedHpFillGeo,
+    sharedHpBgMat,
+    sharedEnemyLegGeo,
+    sharedWeaverCoreGeo,
+    sharedWeaverHaloGeo,
+    sharedShrineGeo,
+    sharedShrineCrystalGeo,
+    sharedPhantomCloakGeo,
+    sharedPhantomBladeGeo,
+    sharedBossCoreGeo,
+    sharedBossCrownGeo,
+    sharedBossWingGeo,
+    sharedBossEyeGeo,
+  };
 }
 
 export function buildArenaEnvironment(textures: ProceduralTextureSet): ArenaEnvironment {
@@ -770,76 +805,61 @@ export function createEnemyRig(archetype: EnemyArchetype, attackRadius: number):
   let rightLeg: THREE.Mesh | undefined;
 
   if (archetype === "weaver") {
-    const geo1 = new THREE.OctahedronGeometry(0.55, 0);
-    const geo2 = new THREE.TorusGeometry(0.75, 0.06, 8, 24);
-    disposables.push(geo1, geo2);
-    const prism = new THREE.Mesh(geo1, bodyMat);
+    const prism = new THREE.Mesh(shared.sharedWeaverCoreGeo, bodyMat);
     prism.position.y = 1.25;
     prism.castShadow = true;
     bodyPivot.add(prism);
 
-    const halo = new THREE.Mesh(geo2, emissiveMat);
+    const halo = new THREE.Mesh(shared.sharedWeaverHaloGeo, emissiveMat);
     halo.position.y = 1.25;
     halo.rotation.x = Math.PI / 3;
     bodyPivot.add(halo);
   } else if (archetype === "shrine") {
-    const geo1 = new THREE.CylinderGeometry(0.28, 0.62, 2.5, 4);
-    const geo2 = new THREE.OctahedronGeometry(0.4, 0);
-    disposables.push(geo1, geo2);
-    const obelisk = new THREE.Mesh(geo1, bodyMat);
+    const obelisk = new THREE.Mesh(shared.sharedShrineGeo, bodyMat);
     obelisk.position.y = 1.25;
     obelisk.castShadow = true;
     bodyPivot.add(obelisk);
 
-    const crystal = new THREE.Mesh(geo2, emissiveMat);
+    const crystal = new THREE.Mesh(shared.sharedShrineCrystalGeo, emissiveMat);
     crystal.position.y = 2.85;
     bodyPivot.add(crystal);
   } else if (archetype === "phantom") {
-    const geo1 = new THREE.ConeGeometry(0.5, 1.5, 6);
-    const geo2 = new THREE.BoxGeometry(0.08, 0.12, 0.9);
-    disposables.push(geo1, geo2);
-    const cloak = new THREE.Mesh(geo1, bodyMat);
+    const cloak = new THREE.Mesh(shared.sharedPhantomCloakGeo, bodyMat);
     cloak.position.y = 0.95;
     cloak.castShadow = true;
     bodyPivot.add(cloak);
 
-    const bladeL = new THREE.Mesh(geo2, emissiveMat);
+    const bladeL = new THREE.Mesh(shared.sharedPhantomBladeGeo, emissiveMat);
     bladeL.position.set(-0.46, 0.95, 0.35);
     bodyPivot.add(bladeL);
 
-    const bladeR = new THREE.Mesh(geo2, emissiveMat);
+    const bladeR = new THREE.Mesh(shared.sharedPhantomBladeGeo, emissiveMat);
     bladeR.position.set(0.46, 0.95, 0.35);
     bodyPivot.add(bladeR);
   } else if (archetype === "warden_boss" || archetype === "twilight_boss") {
-    const geo1 = new THREE.CylinderGeometry(0.95, 0.72, 2.4, 8);
-    const geo2 = new THREE.TorusGeometry(1.15, 0.11, 8, 24);
-    const geo3 = new THREE.OctahedronGeometry(0.36, 0);
-    disposables.push(geo1, geo2, geo3);
-    const core = new THREE.Mesh(geo1, bodyMat);
+    const core = new THREE.Mesh(shared.sharedBossCoreGeo, bodyMat);
     core.position.y = 1.45;
     core.castShadow = true;
     bodyPivot.add(core);
 
-    const crown = new THREE.Mesh(geo2, emissiveMat);
+    const crown = new THREE.Mesh(shared.sharedBossCrownGeo, emissiveMat);
     crown.rotation.x = Math.PI / 2;
     crown.position.y = 2.9;
     bodyPivot.add(crown);
 
     if (archetype === "twilight_boss") {
-      const wingGeo = new THREE.BoxGeometry(1.5, 0.2, 0.6);
-      disposables.push(wingGeo);
-      const wingL = new THREE.Mesh(wingGeo, emissiveMat);
+      const wingL = new THREE.Mesh(shared.sharedBossWingGeo, emissiveMat);
       wingL.position.set(-1.35, 2.1, -0.2);
       wingL.rotation.z = 0.4;
       bodyPivot.add(wingL);
 
-      const wingR = new THREE.Mesh(wingGeo, emissiveMat);
+      const wingR = new THREE.Mesh(shared.sharedBossWingGeo, emissiveMat);
       wingR.position.set(1.35, 2.1, -0.2);
       wingR.rotation.z = -0.4;
       bodyPivot.add(wingR);
     }
 
-    const eye = new THREE.Mesh(geo3, emissiveMat);
+    const eye = new THREE.Mesh(shared.sharedBossEyeGeo, emissiveMat);
     eye.position.set(0, 2.0, 0.85);
     bodyPivot.add(eye);
   } else {

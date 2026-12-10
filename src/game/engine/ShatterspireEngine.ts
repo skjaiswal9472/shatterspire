@@ -138,6 +138,8 @@ export interface EngineCallbacks {
   onHudUpdate: (snapshot: GameHudSnapshot) => void;
   onRunFinished?: (snapshot: GameHudSnapshot, outcome: "victory" | "defeat") => void;
   onBankMidRunCoins?: (gold: number, gems: number, xp: number) => void;
+  onReady?: () => void;
+  onError?: (reason: string) => void;
 }
 
 export interface EngineOptions {
@@ -191,6 +193,8 @@ export class ShatterspireEngine {
   private low1PctFps = 60;
   private avgFrameMs = 16.6;
   private hudEmitAccum = 0;
+  private lowFpsAccum = 0;
+  private autoScaledQuality = false;
 
   // Profile & mission state
   private profile: PlayerProfile;
@@ -348,11 +352,18 @@ export class ShatterspireEngine {
     const width = Math.max(320, container.clientWidth || window.innerWidth);
     const height = Math.max(240, container.clientHeight || window.innerHeight);
 
-    const renderer = new THREE.WebGLRenderer({
-      antialias: this.graphicsPrefs.antialias,
-      powerPreference: "high-performance",
-      preserveDrawingBuffer: true,
-    });
+    let renderer: THREE.WebGLRenderer;
+    try {
+      renderer = new THREE.WebGLRenderer({
+        antialias: this.graphicsPrefs.antialias,
+        powerPreference: "high-performance",
+        preserveDrawingBuffer: false,
+      });
+    } catch {
+      this.callbacks.onError?.("webgl_unavailable");
+      this.analytics.track("game_error", { code: "webgl_unavailable" });
+      return;
+    }
     renderer.setSize(width, height);
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.15;
@@ -454,6 +465,7 @@ export class ShatterspireEngine {
     this.setGraphicsPreferences(this.graphicsPrefs);
     this.applyMissionAtmosphere();
     this.syncPlayerAppearance();
+    this.callbacks.onReady?.();
   }
 
   public setProfile(profile: PlayerProfile): void {
@@ -637,11 +649,36 @@ export class ShatterspireEngine {
       const p99Ms = sorted[Math.min(sorted.length - 1, Math.max(0, Math.floor(sorted.length * 0.01)))];
       this.low1PctFps = Math.min(this.currentFps, Math.round(1000 / Math.max(1, p99Ms)));
 
+      // Adaptive FPS protection: step down shadows/resolution gently if sustained <34 FPS on High/Ultra
+      if (
+        !this.autoScaledQuality &&
+        this.frameMsSamples.length >= 90 &&
+        this.currentFps < 34 &&
+        (this.graphicsQuality === "high" || this.graphicsQuality === "ultra")
+      ) {
+        this.lowFpsAccum += dt;
+        if (this.lowFpsAccum >= 2.5) {
+          this.autoScaledQuality = true;
+          this.analytics.track("perf_frame_drop", {
+            avgFps: this.currentFps,
+            fromQuality: this.graphicsQuality,
+          });
+          this.setGraphicsPreferences({
+            ...this.graphicsPrefs,
+            resolutionScale: Math.min(this.graphicsPrefs.resolutionScale, 0.8),
+            shadowQuality: "low",
+            particleDensity: Math.min(this.graphicsPrefs.particleDensity, 0.55),
+          });
+        }
+      } else {
+        this.lowFpsAccum = 0;
+      }
+
       this.update(dt);
       this.renderScene(now / 1000);
 
       this.hudEmitAccum += dt;
-      if (this.hudEmitAccum >= 0.05) {
+      if (this.hudEmitAccum >= 0.08) {
         this.hudEmitAccum = 0;
         this.emitHudSnapshot();
       }

@@ -6,6 +6,8 @@ import {
   Backpack,
   Compass,
   Gift,
+  GraduationCap,
+  MessageSquarePlus,
   Settings,
   ShoppingBag,
   Swords,
@@ -16,6 +18,7 @@ import {
 import { AchievementsModal } from "./AchievementsModal";
 import { CurrencyBar } from "./CurrencyBar";
 import { EndRunModal } from "./EndRunModal";
+import { FeedbackModal } from "./FeedbackModal";
 import { GameButton } from "./GameButton";
 import { GameHud } from "./GameHud";
 import { InventoryModal } from "./InventoryModal";
@@ -175,6 +178,8 @@ export function ShatterspireApp() {
   const [lastRewards, setLastRewards] = useState<MissionReward | null>(null);
   const [leveledUpTo, setLeveledUpTo] = useState<number | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [arenaReady, setArenaReady] = useState(false);
+  const [webglError, setWebglError] = useState(false);
 
   const localeRef = useRef(locale);
   localeRef.current = locale;
@@ -290,6 +295,13 @@ export function ShatterspireApp() {
           const updated = addCoinsToProfile(profileRef.current, gold, gems, xp);
           persistProfile(updated);
         },
+        onReady: () => {
+          setArenaReady(true);
+        },
+        onError: () => {
+          setWebglError(true);
+          setArenaReady(true);
+        },
       },
       initialGraphicsPrefs: graphicsPrefs,
       initialLocale: locale,
@@ -312,7 +324,28 @@ export function ShatterspireApp() {
       getEventLog: () => engine.analytics.getRecentEvents(),
     };
 
+    const fallbackTimer = setTimeout(() => setArenaReady(true), 1200);
+
+    const nav = performance.getEntriesByType?.("navigation")?.[0] as
+      | PerformanceNavigationTiming
+      | undefined;
+    if (nav) {
+      engine.analytics.track("perf_load", {
+        domMs: Math.round(nav.domContentLoadedEventEnd),
+        quality: graphicsPrefs.quality,
+      });
+    }
+
+    const onWindowError = (evt: ErrorEvent) => {
+      engine.analytics.track("game_error", {
+        message: String(evt.message || "runtime_error").slice(0, 100),
+      });
+    };
+    window.addEventListener("error", onWindowError);
+
     return () => {
+      clearTimeout(fallbackTimer);
+      window.removeEventListener("error", onWindowError);
       delete window.__GAME_AUTOMATION__;
       engine.dispose();
       engineRef.current = null;
@@ -480,6 +513,18 @@ export function ShatterspireApp() {
     [syncShopTransaction, showToast],
   );
 
+  // Close any open hub modal cleanly with Escape key
+  useEffect(() => {
+    if (hubModal === "none") return;
+    const onModalEscape = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setHubModal("none");
+      }
+    };
+    window.addEventListener("keydown", onModalEscape);
+    return () => window.removeEventListener("keydown", onModalEscape);
+  }, [hubModal]);
+
   const dailyReady = canClaimDailyLogin(profile);
   const activeMission = getMissionById(profile.activeMissionId);
 
@@ -493,6 +538,28 @@ export function ShatterspireApp() {
     >
       {/* 3D WebGL Arena Mount */}
       <div ref={mountRef} className="absolute inset-0 h-full w-full" />
+
+      {/* Arena Initialization Loading Indicator */}
+      {!arenaReady && (
+        <div
+          className="pointer-events-none absolute inset-0 z-40 flex items-center justify-center bg-slate-950/90 backdrop-blur-sm"
+          data-game-loading="arena"
+        >
+          <div className="rounded-sm border border-sky-400/40 bg-slate-900/95 px-6 py-4 text-center shadow-2xl">
+            <div className="mx-auto mb-2 h-6 w-6 animate-spin rounded-full border-2 border-sky-400 border-t-transparent" />
+            <p className="text-xs font-bold tracking-widest text-sky-200 uppercase">
+              {translate(locale, "loading.arena")}
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* Graceful WebGL Fallback Notice */}
+      {webglError && (
+        <div className="pointer-events-none absolute bottom-4 left-1/2 z-40 -translate-x-1/2 rounded-sm border border-rose-400/50 bg-slate-950/95 px-4 py-2 text-xs text-rose-200">
+          {translate(locale, "loading.webgl_fallback")}
+        </div>
+      )}
 
       {/* Toast Notification */}
       {toastMsg && (
@@ -525,6 +592,17 @@ export function ShatterspireApp() {
               <GameButton
                 size="sm"
                 variant="ghost"
+                onClick={() => setHubModal("feedback")}
+                onHoverSound={hoverSound}
+                onClickSound={clickSound}
+                data-game-action="open_feedback"
+              >
+                <MessageSquarePlus className="h-4 w-4 text-sky-300" />
+                {translate(locale, "menu.feedback")}
+              </GameButton>
+              <GameButton
+                size="sm"
+                variant="ghost"
                 onClick={() => setHubModal("settings")}
                 onHoverSound={hoverSound}
                 onClickSound={clickSound}
@@ -542,7 +620,7 @@ export function ShatterspireApp() {
               <Swords className="h-3.5 w-3.5 text-amber-300" />
               {translate(locale, "game.subtitle")}
             </div>
-            <h1 className="bg-gradient-to-b from-amber-200 via-amber-400 to-amber-600 bg-clip-text px-2 text-4xl font-black tracking-[0.1em] text-transparent uppercase sm:text-5xl">
+            <h1 className="bg-gradient-to-b from-amber-200 via-amber-400 to-amber-600 bg-clip-text px-1 text-3xl font-black tracking-[0.06em] text-transparent uppercase sm:px-2 sm:text-5xl sm:tracking-[0.1em]">
               {translate(locale, "game.title")}
             </h1>
             <p className="mt-3 text-sm leading-relaxed text-slate-300">
@@ -642,6 +720,17 @@ export function ShatterspireApp() {
               <GameButton
                 size="sm"
                 variant="ghost"
+                onClick={() => engineRef.current?.startNewRun(true, "story_1")}
+                onHoverSound={hoverSound}
+                onClickSound={clickSound}
+                data-game-action="replay_tutorial"
+              >
+                <GraduationCap className="h-3.5 w-3.5 text-cyan-300" />
+                {translate(locale, "menu.tutorial")}
+              </GameButton>
+              <GameButton
+                size="sm"
+                variant="ghost"
                 onClick={() => setHubModal("profile")}
                 onHoverSound={hoverSound}
                 onClickSound={clickSound}
@@ -712,6 +801,16 @@ export function ShatterspireApp() {
               >
                 <ShoppingBag className="h-4 w-4 text-amber-300" />
                 {translate(locale, "menu.shop")}
+              </GameButton>
+              <GameButton
+                variant="secondary"
+                onClick={() => setHubModal("feedback")}
+                onHoverSound={hoverSound}
+                onClickSound={clickSound}
+                data-game-action="open_feedback"
+              >
+                <MessageSquarePlus className="h-4 w-4 text-sky-300" />
+                {translate(locale, "menu.feedback")}
               </GameButton>
               <GameButton
                 variant="secondary"
@@ -875,6 +974,15 @@ export function ShatterspireApp() {
 
       {hubModal === "leaderboard" && (
         <LeaderboardModal
+          locale={locale}
+          onClose={() => setHubModal("none")}
+          onHoverSound={hoverSound}
+          onClickSound={clickSound}
+        />
+      )}
+
+      {hubModal === "feedback" && (
+        <FeedbackModal
           locale={locale}
           onClose={() => setHubModal("none")}
           onHoverSound={hoverSound}

@@ -65,16 +65,16 @@ export function GameHud({
 
   return (
     <div
-      className="pointer-events-none absolute inset-0 z-10 flex flex-col justify-between p-4 sm:p-6"
+      className="pointer-events-none absolute inset-0 z-10 flex flex-col justify-between p-2.5 sm:p-6"
       data-game-hud="active"
       data-game-hp={hud.playerHp}
       data-game-wave={hud.wave}
       data-game-score={hud.score}
     >
       {/* Top Bar */}
-      <div className="grid grid-cols-1 gap-3 md:grid-cols-[1fr_auto_1fr] md:items-start">
+      <div className="flex flex-wrap items-start justify-between gap-2 md:grid md:grid-cols-[1fr_auto_1fr] md:gap-3">
         {/* Top-Left: Integrity, Dash, Resonance, Relics */}
-        <div className="pointer-events-auto w-64 max-w-full justify-self-start rounded-sm border border-sky-400/30 bg-slate-950/80 p-3 shadow-lg backdrop-blur-md">
+        <div className="pointer-events-auto w-44 max-w-full justify-self-start rounded-sm border border-sky-400/30 bg-slate-950/80 p-2 shadow-lg backdrop-blur-md sm:w-64 sm:p-3">
           <div className="mb-1 flex items-center justify-between text-xs font-semibold tracking-wider text-sky-200 uppercase">
             <span>{translate(locale, "hud.hp")}</span>
             <span className="font-mono text-amber-300">
@@ -214,7 +214,7 @@ export function GameHud({
                   })}
                 </span>
               )}
-              {hud.optionalGoalMet && (
+              {hud.optionalGoalMet && hud.kills > 0 && (
                 <span className="font-bold text-emerald-300">
                   • {translate(locale, "hud.bonus_ok")}
                 </span>
@@ -246,16 +246,16 @@ export function GameHud({
         </div>
 
         {/* Top-Right: Live Coins, Score, Combo, FPS, Pause */}
-        <div className="pointer-events-auto flex items-start gap-2.5 justify-self-end">
+        <div className="pointer-events-auto flex items-start gap-1.5 justify-self-end sm:gap-2.5">
           <div
-            className="rounded-sm border border-amber-400/45 bg-slate-950/85 px-3.5 py-2 text-end shadow-lg backdrop-blur-md"
+            className="rounded-sm border border-amber-400/45 bg-slate-950/85 px-2.5 py-1.5 text-end shadow-lg backdrop-blur-md sm:px-3.5 sm:py-2"
             data-game-hud-coins={hud.playerGoldTotal}
           >
-            <div className="flex items-center justify-end gap-1 text-[11px] font-bold tracking-wider text-amber-300 uppercase">
-              <Coins className="h-3.5 w-3.5 text-amber-300" />
+            <div className="flex items-center justify-end gap-1 text-[10px] font-bold tracking-wider text-amber-300 uppercase sm:text-[11px]">
+              <Coins className="h-3 w-3 text-amber-300 sm:h-3.5 sm:w-3.5" />
               {translate(locale, "currency.gold")}
             </div>
-            <div className="font-mono text-lg font-black text-amber-200">
+            <div className="font-mono text-sm font-black text-amber-200 sm:text-lg">
               {hud.playerGoldTotal.toLocaleString()}
             </div>
             {hud.runGoldEarned > 0 && (
@@ -265,7 +265,7 @@ export function GameHud({
             )}
           </div>
 
-          <div className="rounded-sm border border-slate-700/80 bg-slate-950/80 px-4 py-2 text-end shadow-lg backdrop-blur-md">
+          <div className="rounded-sm border border-slate-700/80 bg-slate-950/80 px-2.5 py-1.5 text-end shadow-lg backdrop-blur-md sm:px-4 sm:py-2">
             <div className="text-[11px] tracking-wider text-slate-400 uppercase">
               {translate(locale, "hud.score")}
             </div>

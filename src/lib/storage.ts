@@ -13,6 +13,7 @@ const ANALYTICS_FILE = path.join(DATA_DIR, "analytics.ndjson");
 const PROFILE_FILE = path.join(DATA_DIR, "profile.json");
 const NONCES_FILE = path.join(DATA_DIR, "seen-nonces.json");
 const TX_FILE = path.join(DATA_DIR, "processed-tx.json");
+const FEEDBACK_FILE = path.join(DATA_DIR, "feedback.ndjson");
 
 async function ensureDataDir(): Promise<void> {
   await fs.mkdir(DATA_DIR, { recursive: true });
@@ -114,4 +115,16 @@ export async function consumeTransactionId(txKey: string): Promise<boolean> {
   const next = [txKey, ...list].slice(0, 1000);
   await fs.writeFile(TX_FILE, JSON.stringify(next), "utf8");
   return true;
+}
+
+export async function appendFeedbackEntry(entry: {
+  id: string;
+  category: string;
+  rating: number;
+  message: string;
+  locale: string;
+  createdAt: string;
+}): Promise<void> {
+  await ensureDataDir();
+  await fs.appendFile(FEEDBACK_FILE, JSON.stringify(entry) + "\n", "utf8");
 }

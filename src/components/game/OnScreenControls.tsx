@@ -68,7 +68,7 @@ export function OnScreenControls({
   });
 
   const dirBtnClass = (active: boolean) =>
-    `touch-none select-none flex h-11 w-11 items-center justify-center rounded-sm border transition-all duration-100 cursor-pointer ${
+    `touch-none select-none flex h-10 w-10 sm:h-11 sm:w-11 items-center justify-center rounded-sm border transition-all duration-100 cursor-pointer ${
       active
         ? "scale-95 border-amber-300 bg-amber-400/90 text-slate-950 shadow-[0_0_14px_rgba(251,191,36,0.6)]"
         : "border-sky-400/35 bg-slate-950/80 text-sky-100 hover:border-sky-300/70 hover:bg-slate-900"
@@ -87,7 +87,7 @@ export function OnScreenControls({
       rose: "border-rose-400/55 bg-rose-500/20 text-rose-200 hover:bg-rose-500/35",
       purple: "border-purple-400/55 bg-purple-500/20 text-purple-200 hover:bg-purple-500/35",
     };
-    return `touch-none select-none flex flex-col items-center justify-center gap-0.5 rounded-sm border px-2.5 py-2 min-w-[60px] text-[10px] font-bold uppercase tracking-wider transition-all duration-100 cursor-pointer ${
+    return `touch-none select-none flex flex-col items-center justify-center gap-0.5 rounded-sm border px-2 py-1.5 min-w-[50px] sm:px-2.5 sm:py-2 sm:min-w-[60px] text-[9px] sm:text-[10px] font-bold uppercase tracking-wider transition-all duration-100 cursor-pointer ${
       isPressed ? "scale-90 brightness-125 shadow-[0_0_16px_rgba(255,255,255,0.35)]" : ""
     } ${
       highlight
@@ -98,11 +98,11 @@ export function OnScreenControls({
 
   return (
     <div
-      className="pointer-events-auto flex w-full items-end justify-between gap-3"
+      className="pointer-events-auto flex w-full items-end justify-between gap-2 sm:gap-3"
       data-game-controls="onscreen"
     >
       {/* Directional Movement Pad */}
-      <div className="grid grid-cols-3 gap-1.5 rounded-sm border border-slate-800/80 bg-slate-950/65 p-2 backdrop-blur-md">
+      <div className="grid shrink-0 grid-cols-[40px_40px_40px] gap-1 rounded-sm border border-slate-800/80 bg-slate-950/65 p-1.5 backdrop-blur-md sm:grid-cols-[44px_44px_44px] sm:gap-1.5 sm:p-2">
         <div />
         <button
           type="button"
@@ -144,11 +144,11 @@ export function OnScreenControls({
       </div>
 
       {/* Action Buttons */}
-      <div className="flex flex-wrap items-end justify-end gap-2 rounded-sm border border-slate-800/80 bg-slate-950/65 p-2 backdrop-blur-md">
+      <div className="flex max-w-[228px] flex-wrap items-end justify-end gap-1.5 rounded-sm border border-slate-800/80 bg-slate-950/65 p-1.5 backdrop-blur-md sm:max-w-none sm:gap-2 sm:p-2">
         <button
           type="button"
           data-game-ctrl="sprint"
-          className={`touch-none select-none flex min-w-[60px] flex-col items-center justify-center gap-0.5 rounded-sm border px-2.5 py-2 text-[10px] font-bold tracking-wider uppercase transition-all cursor-pointer ${
+          className={`touch-none select-none flex min-w-[50px] flex-col items-center justify-center gap-0.5 rounded-sm border px-2 py-1.5 text-[9px] font-bold tracking-wider uppercase transition-all cursor-pointer sm:min-w-[60px] sm:px-2.5 sm:py-2 sm:text-[10px] ${
             hud.activeInputs.sprint
               ? "scale-95 border-cyan-300 bg-cyan-400 text-slate-950 shadow-[0_0_16px_rgba(34,211,238,0.6)]"
               : "border-sky-400/45 bg-slate-900/85 text-sky-200 hover:border-sky-300"
@@ -236,7 +236,7 @@ export function OnScreenControls({
             type="button"
             data-game-ctrl="whirlwind-locked"
             disabled
-            className="touch-none select-none flex min-w-[60px] cursor-not-allowed flex-col items-center justify-center gap-0.5 rounded-sm border border-slate-800 bg-slate-950/75 px-2.5 py-2 text-[10px] font-bold tracking-wider text-slate-500 uppercase opacity-70"
+            className="hidden sm:flex touch-none select-none min-w-[60px] cursor-not-allowed flex-col items-center justify-center gap-0.5 rounded-sm border border-slate-800 bg-slate-950/75 px-2.5 py-2 text-[10px] font-bold tracking-wider text-slate-500 uppercase opacity-70"
           >
             <Lock className="h-4 w-4" />
             <span>{translate(locale, "hud.spin")}</span>
@@ -265,7 +265,7 @@ export function OnScreenControls({
             type="button"
             data-game-ctrl="heal-locked"
             disabled
-            className="touch-none select-none flex min-w-[60px] cursor-not-allowed flex-col items-center justify-center gap-0.5 rounded-sm border border-slate-800 bg-slate-950/75 px-2.5 py-2 text-[10px] font-bold tracking-wider text-slate-500 uppercase opacity-70"
+            className="hidden sm:flex touch-none select-none min-w-[60px] cursor-not-allowed flex-col items-center justify-center gap-0.5 rounded-sm border border-slate-800 bg-slate-950/75 px-2.5 py-2 text-[10px] font-bold tracking-wider text-slate-500 uppercase opacity-70"
           >
             <Lock className="h-4 w-4" />
             <span>{translate(locale, "hud.heal")}</span>

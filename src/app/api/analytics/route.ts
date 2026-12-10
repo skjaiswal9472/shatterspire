@@ -22,6 +22,8 @@ const VALID_EVENTS = new Set<AnalyticsEventName>([
   "player_hit",
   "run_end",
   "perf_frame_drop",
+  "perf_load",
+  "game_error",
   "locale_changed",
 ]);
 const VALID_LOCALES = new Set<LocaleCode>(["en", "es", "ar", "pseudo"]);

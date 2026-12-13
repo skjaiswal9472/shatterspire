@@ -2,9 +2,23 @@ import { describe, expect, it } from "vitest";
 import { NextResponse } from "next/server";
 import { POST as feedbackPost } from "@/app/api/feedback/route";
 import { POST as shopPost } from "@/app/api/shop/route";
-import { detectRecommendedGraphics, GRAPHICS_PRESETS } from "@/game/config/graphics";
+import {
+  detectRecommendedGraphics,
+  getEffectivePostSettings,
+  GRAPHICS_PRESETS,
+} from "@/game/config/graphics";
 import { getMissionById, isMissionUnlocked, MISSIONS } from "@/game/config/missions";
 import { computePlayerStats } from "@/game/config/relics";
+import {
+  advanceStaggerMeter,
+  canTriggerCoyoteJump,
+  computeAttackHitstop,
+  COYOTE_TIME_SEC,
+  decayInputBuffer,
+  findSoftLockYaw,
+  queueBufferedAction,
+  STAGGER_THRESHOLD_STANDARD,
+} from "@/game/engine/combatFeel";
 import { ShatterspireEngine } from "@/game/engine/ShatterspireEngine";
 import {
   ARENA_PILLARS,
@@ -681,5 +695,137 @@ describe("Application & API Security Controls", () => {
       ),
     );
     expect(dupRes.status).toBe(409);
+  });
+});
+
+describe("Phase 1 Graphics, Game Feel & Accessibility Migration", () => {
+  it("gates post-processing & outlines cleanly per graphics preset", () => {
+    const low = getEffectivePostSettings(GRAPHICS_PRESETS.low, false);
+    expect(low.useComposer).toBe(false);
+    expect(low.outlinesEnabled).toBe(false);
+    expect(low.bloomStrength).toBe(0);
+
+    const med = getEffectivePostSettings(GRAPHICS_PRESETS.medium, false);
+    expect(med.useComposer).toBe(true);
+    expect(med.outlinesEnabled).toBe(true);
+    expect(med.bloomStrength).toBeGreaterThan(0);
+
+    const highWithGrain = getEffectivePostSettings(
+      { ...GRAPHICS_PRESETS.high, filmGrain: true },
+      false,
+    );
+    expect(highWithGrain.filmGrainStrength).toBeGreaterThan(0);
+
+    const highReduced = getEffectivePostSettings(
+      { ...GRAPHICS_PRESETS.high, filmGrain: true },
+      true,
+    );
+    expect(highReduced.filmGrainStrength).toBe(0);
+  });
+
+  it("handles input buffering, coyote jump, weighted hitstop, stagger, and soft lock-on", () => {
+    let buf = queueBufferedAction("strike");
+    expect(buf.action).toBe("strike");
+    buf = decayInputBuffer(buf, 0.08);
+    expect(buf.action).toBe("strike");
+    buf = decayInputBuffer(buf, 0.1);
+    expect(buf.action).toBeNull();
+
+    expect(canTriggerCoyoteJump(0.2, COYOTE_TIME_SEC)).toBe(true);
+    expect(canTriggerCoyoteJump(0.2, 0)).toBe(false);
+
+    const light = computeAttackHitstop({
+      comboStep: 0,
+      isCrit: false,
+      isShatter: false,
+      resonanceUsed: 0,
+    });
+    const heavyCrit = computeAttackHitstop({
+      comboStep: 2,
+      isCrit: true,
+      isShatter: false,
+      resonanceUsed: 0,
+    });
+    const reduced = computeAttackHitstop({
+      comboStep: 2,
+      isCrit: true,
+      isShatter: true,
+      resonanceUsed: 3,
+      reducedMotion: true,
+    });
+    expect(heavyCrit).toBeGreaterThan(light);
+    expect(reduced).toBeLessThanOrEqual(0.018);
+
+    const s1 = advanceStaggerMeter({
+      current: 0,
+      threshold: STAGGER_THRESHOLD_STANDARD,
+      damage: 45,
+      isHeavy: false,
+      isShatter: false,
+    });
+    expect(s1.triggered).toBe(false);
+    const s2 = advanceStaggerMeter({
+      current: s1.next,
+      threshold: STAGGER_THRESHOLD_STANDARD,
+      damage: 60,
+      isHeavy: true,
+      isShatter: false,
+    });
+    expect(s2.triggered).toBe(true);
+    expect(s2.stunSec).toBeGreaterThan(1);
+
+    const yaw = findSoftLockYaw({ x: 0, z: 0 }, 0, [
+      { pos: { x: 4, z: 4 }, hp: 50, telegraphing: false },
+      { pos: { x: -2.5, z: 3 }, hp: 50, telegraphing: true },
+    ]);
+    expect(yaw).not.toBeNull();
+    expect(yaw!).toBeLessThan(0);
+  });
+
+  it("migrates v2 saves to v3 without losing player progress and clamps accessibility bounds", () => {
+    const oldV2Save = {
+      version: 2,
+      callsign: "AriaFan",
+      level: 4,
+      currencies: { gold: 420, gems: 35, xp: 110, tokens: 3 },
+      completedMissions: ["story_1", "story_2"],
+      ownedCharacters: ["char_aria", "char_bram"],
+      equippedCharacter: "char_bram",
+      ownedItems: { wpn_bronze: 1, wpn_wood: 1, arm_tunic: 1, chm_pebble: 1 },
+      equipped: { weapon: "wpn_wood", armor: "arm_tunic", charm: "chm_pebble" },
+    } as never;
+
+    const migrated = migrateProfile(oldV2Save);
+    expect(migrated.version).toBe(3);
+    expect(migrated.callsign).toBe("AriaFan");
+    expect(migrated.level).toBe(4);
+    expect(migrated.currencies.gold).toBe(420);
+    expect(migrated.equippedCharacter).toBe("char_bram");
+    expect(migrated.equipped.weapon).toBe("wpn_wood");
+    expect(migrated.accessibility).toEqual({
+      shakeIntensity: 1,
+      flashIntensity: 1,
+      reducedMotion: false,
+      colorblindTelegraphs: false,
+      audioSubtitles: false,
+      damageNumbers: true,
+      softLockOn: true,
+    });
+
+    const clamped = migrateProfile({
+      accessibility: {
+        shakeIntensity: 5,
+        flashIntensity: -2,
+        reducedMotion: true,
+        colorblindTelegraphs: true,
+        audioSubtitles: true,
+        damageNumbers: false,
+        softLockOn: false,
+      },
+    });
+    expect(clamped.accessibility?.shakeIntensity).toBe(1);
+    expect(clamped.accessibility?.flashIntensity).toBe(0);
+    expect(clamped.accessibility?.colorblindTelegraphs).toBe(true);
+    expect(clamped.accessibility?.audioSubtitles).toBe(true);
   });
 });

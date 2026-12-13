@@ -58,15 +58,29 @@ No gameplay or visual features were altered in Phase 0. Only broken tooling/CI g
 
 ---
 
-## 4. Known Issues & Regression Guardrails for Phases 1–6
+## 4. Known Issues & Regression Guardrails for Phases 2–6
 
-1. **Draw-Call Floor (`74–77` dc across all presets)**: Even on `low`, arena architecture renders ~74 separate draw calls; Phase 1 should batch/instance static arena meshes and gate post-processing/VFX cleanly so `low`/`medium` gain headroom before adding bloom/outlines/trails.
-2. **Dev Metrics Exposure**: HUD hides `1%L` and `dc` below `640px` and does not currently track `maxFrameMs` explicitly in `PerformanceMetrics`; adding a debug/benchmark query or exposed `worstFrameMs` metric makes Phase 1+ A/B regression checks exact.
-3. **Ephemeral Server Persistence**: `/api/profile`, `/api/runs`, `/api/leaderboard`, `/api/analytics`, and `/api/feedback` write to `/tmp/shatterspire-data` on Vercel Serverless (ephemeral across cold instances; tracked for Phase 5).
-4. **Feature Scope Gaps (Scheduled for Phases 1–6)**:
-   - Phase 1: Post-processing (bloom/vignette/grading), toon/ramp shading + inverted-hull outlines, weapon swing trails, hitstop audio muffle, animation blending, soft lock-on, accessibility toggles (screen shake, flash intensity, reduced motion, colorblind telegraphs, audio subtitles).
+1. **Software WebGL Post-Processing Budget**: In headless Chromium SwiftShader (CPU-emulated WebGL), `UnrealBloomPass` runs at `17–20 FPS` (`medium`/`high`/`ultra`), whereas `low` bypasses `EffectComposer` and runs at `24 FPS` / `67 dc` (`-7 dc` via instanced pillars). Hardware GPUs run the composer pass in sub-millisecond time.
+2. **Ephemeral Server Persistence**: `/api/profile`, `/api/runs`, `/api/leaderboard`, `/api/analytics`, and `/api/feedback` write to `/tmp/shatterspire-data` on Vercel Serverless (ephemeral across cold instances; tracked for Phase 5).
+3. **Remaining Feature Scope (Phases 2–6)**:
    - Phase 2: Expanded enemy roster (6+ new behaviors + affixes), 3-phase bosses, arena hazards/layouts, Style meter (`D–S`), unique hero actives/passives + 2 heroes.
    - Phase 3: Roguelite Relic System v2 (25+ relics, sets, cursed relics, reroll/banish), mutators, branching map, seeded Daily Challenge, Endless v2.
    - Phase 4: Hero/weapon mastery, 40+ achievements, bestiary, relic codex, economy simulation test.
    - Phase 5: Managed DB adapter + optional cross-device recovery code.
    - Phase 6: Key rebinding, Gamepad API, PWA shell, Playwright smoke suite.
+
+---
+
+## 5. Phase 1 Benchmark Comparison (Graphics & Game Feel)
+
+- **Branch**: `feat/phase-1-graphics-gamefeel`
+- **Client Bundle Size (`.next/static`)**: **`1409.6 KB`** (`+43.6 KB` over Phase 0's `1366 KB`)
+- **Desktop (`1280×720`, Wave 1 Active Combat, headless Chromium SwiftShader)**:
+
+| Preset | Phase 0 FPS / 1%L / dc | Phase 1 FPS / 1%L / dc | Notes |
+| --- | --- | --- | --- |
+| `low` | `23 FPS` / `15` / `74 dc` | **`24 FPS` / `15` / `67 dc`** | Post-FX, skyDome & outlines off; instanced pillars saved `7 dc` |
+| `medium` | `23 FPS` / `15` / `77 dc` | `20 FPS` / `10` / `1 post dc` | `UnrealBloomPass` + vignette + toon outlines active; composer resets final pass `dc` counter to `1` |
+| `high` | `23 FPS` / `10` / `77 dc` | `19 FPS` / `10` / `1 post dc` | Full shadow map + bloom + biome grading + outlines |
+| `ultra` | `23 FPS` / `15` / `77 dc` | `17 FPS` / `10` / `1 post dc` | Max shadow/bloom/particles |
+| Mobile `low` (`390×844`) | `28 FPS` | `22–24 FPS` | Contact shadows & sword trails active; `0` D-pad overlaps |

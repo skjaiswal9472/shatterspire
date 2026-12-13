@@ -2,16 +2,23 @@ import React from "react";
 import { Sparkles } from "lucide-react";
 import { GameButton } from "./GameButton";
 import { detectRecommendedGraphics, GRAPHICS_PRESETS } from "@/game/config/graphics";
-import { LOCALE_LABELS, translate } from "@/i18n";
-import type { GraphicsPreferences, GraphicsQuality, LocaleCode } from "@/game/types";
+import { LOCALE_LABELS, translate, type TranslationKey } from "@/i18n";
+import type {
+  AccessibilitySettings,
+  GraphicsPreferences,
+  GraphicsQuality,
+  LocaleCode,
+} from "@/game/types";
 
 interface SettingsModalProps {
   locale: LocaleCode;
   graphicsPrefs: GraphicsPreferences;
+  accessibility: AccessibilitySettings;
   sfxVolume: number;
   musicVolume: number;
   onChangeLocale: (locale: LocaleCode) => void;
   onChangeGraphicsPrefs: (prefs: GraphicsPreferences) => void;
+  onChangeAccessibility: (next: AccessibilitySettings) => void;
   onChangeSfx: (vol: number) => void;
   onChangeMusic: (vol: number) => void;
   onClose: () => void;
@@ -24,10 +31,12 @@ const LOCALES: LocaleCode[] = ["en", "es", "ar", "pseudo"];
 export function SettingsModal({
   locale,
   graphicsPrefs,
+  accessibility,
   sfxVolume,
   musicVolume,
   onChangeLocale,
   onChangeGraphicsPrefs,
+  onChangeAccessibility,
   onChangeSfx,
   onChangeMusic,
   onClose,
@@ -228,6 +237,107 @@ export function SettingsModal({
                   {LOCALE_LABELS[loc]}
                 </GameButton>
               ))}
+            </div>
+          </div>
+
+          {/* Accessibility & Comfort Controls */}
+          <div className="border-t border-slate-800 pt-4">
+            <label className="mb-2.5 block text-xs font-bold tracking-wider text-amber-300 uppercase">
+              {translate(locale, "settings.accessibility")}
+            </label>
+
+            <div className="space-y-3">
+              <div>
+                <div className="mb-1 flex justify-between text-xs font-semibold text-slate-300 uppercase">
+                  <span>{translate(locale, "settings.shake")}</span>
+                  <span className="font-mono text-amber-300">
+                    {Math.round(accessibility.shakeIntensity * 100)}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.1}
+                  value={accessibility.shakeIntensity}
+                  onChange={(e) =>
+                    onChangeAccessibility({
+                      ...accessibility,
+                      shakeIntensity: Number(e.target.value),
+                    })
+                  }
+                  className="w-full accent-amber-400"
+                />
+              </div>
+
+              <div>
+                <div className="mb-1 flex justify-between text-xs font-semibold text-slate-300 uppercase">
+                  <span>{translate(locale, "settings.flash")}</span>
+                  <span className="font-mono text-sky-300">
+                    {Math.round(accessibility.flashIntensity * 100)}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.1}
+                  value={accessibility.flashIntensity}
+                  onChange={(e) =>
+                    onChangeAccessibility({
+                      ...accessibility,
+                      flashIntensity: Number(e.target.value),
+                    })
+                  }
+                  className="w-full accent-sky-400"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                {(
+                  [
+                    ["reducedMotion", "settings.reduced_motion"],
+                    ["colorblindTelegraphs", "settings.colorblind"],
+                    ["audioSubtitles", "settings.subtitles"],
+                    ["damageNumbers", "settings.damage_numbers"],
+                    ["softLockOn", "settings.soft_lock"],
+                  ] as const
+                ).map(([field, labelKey]) => {
+                  const active = accessibility[field];
+                  return (
+                    <GameButton
+                      key={field}
+                      size="sm"
+                      variant={active ? "primary" : "ghost"}
+                      onClick={() =>
+                        onChangeAccessibility({ ...accessibility, [field]: !active })
+                      }
+                      onHoverSound={onHoverSound}
+                      onClickSound={onClickSound}
+                      data-game-toggle={field}
+                    >
+                      {translate(locale, labelKey as TranslationKey)}
+                    </GameButton>
+                  );
+                })}
+
+                <GameButton
+                  size="sm"
+                  variant={graphicsPrefs.filmGrain ? "primary" : "ghost"}
+                  disabled={graphicsPrefs.quality === "low" || accessibility.reducedMotion}
+                  onClick={() =>
+                    onChangeGraphicsPrefs({
+                      ...graphicsPrefs,
+                      filmGrain: !graphicsPrefs.filmGrain,
+                    })
+                  }
+                  onHoverSound={onHoverSound}
+                  onClickSound={onClickSound}
+                  data-game-toggle="filmGrain"
+                >
+                  {translate(locale, "settings.film_grain")}
+                </GameButton>
+              </div>
             </div>
           </div>
         </div>

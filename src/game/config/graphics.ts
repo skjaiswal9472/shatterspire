@@ -11,6 +11,10 @@ export const GRAPHICS_PRESETS: Record<GraphicsQuality, GraphicsPreferences> = {
     particleDensity: 0.35,
     viewDistance: 80,
     postBloomTint: false,
+    bloomEnabled: false,
+    toonOutlines: false,
+    vignetteGrade: false,
+    filmGrain: false,
   },
   medium: {
     quality: "medium",
@@ -20,6 +24,10 @@ export const GRAPHICS_PRESETS: Record<GraphicsQuality, GraphicsPreferences> = {
     particleDensity: 0.7,
     viewDistance: 105,
     postBloomTint: true,
+    bloomEnabled: true,
+    toonOutlines: true,
+    vignetteGrade: true,
+    filmGrain: false,
   },
   high: {
     quality: "high",
@@ -29,6 +37,10 @@ export const GRAPHICS_PRESETS: Record<GraphicsQuality, GraphicsPreferences> = {
     particleDensity: 1.0,
     viewDistance: 130,
     postBloomTint: true,
+    bloomEnabled: true,
+    toonOutlines: true,
+    vignetteGrade: true,
+    filmGrain: false,
   },
   ultra: {
     quality: "ultra",
@@ -38,8 +50,52 @@ export const GRAPHICS_PRESETS: Record<GraphicsQuality, GraphicsPreferences> = {
     particleDensity: 1.3,
     viewDistance: 150,
     postBloomTint: true,
+    bloomEnabled: true,
+    toonOutlines: true,
+    vignetteGrade: true,
+    filmGrain: false,
   },
 };
+
+export function getEffectivePostSettings(
+  prefs: GraphicsPreferences,
+  reducedMotion = false,
+): {
+  useComposer: boolean;
+  bloomStrength: number;
+  bloomRadius: number;
+  bloomThreshold: number;
+  vignetteStrength: number;
+  filmGrainStrength: number;
+  outlinesEnabled: boolean;
+} {
+  if (prefs.quality === "low") {
+    return {
+      useComposer: false,
+      bloomStrength: 0,
+      bloomRadius: 0,
+      bloomThreshold: 1,
+      vignetteStrength: 0,
+      filmGrainStrength: 0,
+      outlinesEnabled: false,
+    };
+  }
+  const bloomOn = prefs.bloomEnabled !== false && prefs.postBloomTint;
+  const vignetteOn = prefs.vignetteGrade !== false;
+  const grainOn = Boolean(prefs.filmGrain) && !reducedMotion;
+  const useComposer = bloomOn || vignetteOn || grainOn;
+
+  const isMedium = prefs.quality === "medium";
+  return {
+    useComposer,
+    bloomStrength: bloomOn ? (isMedium ? 0.24 : prefs.quality === "ultra" ? 0.48 : 0.36) : 0,
+    bloomRadius: isMedium ? 0.32 : 0.45,
+    bloomThreshold: isMedium ? 0.88 : 0.8,
+    vignetteStrength: vignetteOn ? (isMedium ? 0.22 : 0.32) : 0,
+    filmGrainStrength: grainOn ? (prefs.quality === "ultra" ? 0.055 : 0.04) : 0,
+    outlinesEnabled: prefs.toonOutlines !== false,
+  };
+}
 
 export function detectRecommendedGraphics(): GraphicsPreferences {
   if (typeof window === "undefined") {

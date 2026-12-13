@@ -18,6 +18,7 @@ import {
 } from "@/game/config/catalog";
 import { getMissionById, MISSIONS } from "@/game/config/missions";
 import type {
+  AccessibilitySettings,
   AchievementDefinition,
   CharacterId,
   MissionReward,
@@ -25,6 +26,39 @@ import type {
   SkillId,
   WeaponUpgradeTrack,
 } from "@/game/types";
+
+export const DEFAULT_ACCESSIBILITY_SETTINGS: AccessibilitySettings = {
+  shakeIntensity: 1,
+  flashIntensity: 1,
+  reducedMotion: false,
+  colorblindTelegraphs: false,
+  audioSubtitles: false,
+  damageNumbers: true,
+  softLockOn: true,
+};
+
+function clampUnitFloat(val: unknown, fallback: number): number {
+  if (typeof val !== "number" || !Number.isFinite(val)) return fallback;
+  return Math.max(0, Math.min(1, Number(val.toFixed(2))));
+}
+
+export function normalizeAccessibilitySettings(
+  raw?: Partial<AccessibilitySettings> | null,
+): AccessibilitySettings {
+  if (!raw || typeof raw !== "object") {
+    return { ...DEFAULT_ACCESSIBILITY_SETTINGS };
+  }
+  return {
+    shakeIntensity: clampUnitFloat(raw.shakeIntensity, DEFAULT_ACCESSIBILITY_SETTINGS.shakeIntensity),
+    flashIntensity: clampUnitFloat(raw.flashIntensity, DEFAULT_ACCESSIBILITY_SETTINGS.flashIntensity),
+    reducedMotion: typeof raw.reducedMotion === "boolean" ? raw.reducedMotion : false,
+    colorblindTelegraphs:
+      typeof raw.colorblindTelegraphs === "boolean" ? raw.colorblindTelegraphs : false,
+    audioSubtitles: typeof raw.audioSubtitles === "boolean" ? raw.audioSubtitles : false,
+    damageNumbers: typeof raw.damageNumbers === "boolean" ? raw.damageNumbers : true,
+    softLockOn: typeof raw.softLockOn === "boolean" ? raw.softLockOn : true,
+  };
+}
 
 const PROFILE_STORAGE_KEY = "shatterspire_profile_v1";
 const VALID_CHARACTER_IDS = new Set(CHARACTER_CATALOG.map((c) => c.id));
@@ -47,7 +81,7 @@ function sanitizeSafeCallsign(raw: unknown): string {
 
 export function createDefaultProfile(): PlayerProfile {
   return {
-    version: 2,
+    version: 3,
     callsign: "Hero",
     level: 1,
     currencies: {
@@ -95,6 +129,7 @@ export function createDefaultProfile(): PlayerProfile {
       bestScore: 0,
       secretCleared: 0,
     },
+    accessibility: { ...DEFAULT_ACCESSIBILITY_SETTINGS },
     history: [],
   };
 }
@@ -178,7 +213,7 @@ export function migrateProfile(raw: Partial<PlayerProfile> | null | undefined): 
   return {
     ...base,
     ...raw,
-    version: 2,
+    version: 3,
     callsign: sanitizeSafeCallsign(raw.callsign),
     level: clampSafeInt(raw.level, 1, 50, 1),
     skillPoints: clampSafeInt(raw.skillPoints, 0, 100, 0),
@@ -230,6 +265,7 @@ export function migrateProfile(raw: Partial<PlayerProfile> | null | undefined): 
       bestScore: clampSafeInt(raw.stats?.bestScore, 0, 2_000_000, 0),
       secretCleared: clampSafeInt(raw.stats?.secretCleared, 0, 10_000, 0),
     },
+    accessibility: normalizeAccessibilitySettings(raw.accessibility),
     history: Array.isArray(raw.history) ? raw.history.slice(0, 25) : [],
   };
 }

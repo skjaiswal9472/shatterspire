@@ -14,6 +14,7 @@ import type { ProceduralTextureSet } from "./TextureFactory";
 
 export interface BiomePalette {
   sky: string;
+  skyTop: string;
   fog: string;
   floorEmissive: string;
   rimColor: string;
@@ -27,6 +28,7 @@ export interface BiomePalette {
 export const BIOME_PALETTES: Record<ArenaBiome, BiomePalette> = {
   sunspire: {
     sky: "#091224",
+    skyTop: "#172e59",
     fog: "#091224",
     floorEmissive: "#0284c7",
     rimColor: "#f59e0b",
@@ -38,6 +40,7 @@ export const BIOME_PALETTES: Record<ArenaBiome, BiomePalette> = {
   },
   frostlight: {
     sky: "#061529",
+    skyTop: "#0e3a5f",
     fog: "#081b33",
     floorEmissive: "#0ea5e9",
     rimColor: "#bae6fd",
@@ -49,6 +52,7 @@ export const BIOME_PALETTES: Record<ArenaBiome, BiomePalette> = {
   },
   obsidian: {
     sky: "#180909",
+    skyTop: "#3d1212",
     fog: "#1c0b0b",
     floorEmissive: "#dc2626",
     rimColor: "#fb923c",
@@ -60,6 +64,7 @@ export const BIOME_PALETTES: Record<ArenaBiome, BiomePalette> = {
   },
   stormwatch: {
     sky: "#110b26",
+    skyTop: "#281959",
     fog: "#140e2e",
     floorEmissive: "#7c3aed",
     rimColor: "#a78bfa",
@@ -71,6 +76,7 @@ export const BIOME_PALETTES: Record<ArenaBiome, BiomePalette> = {
   },
   twilight: {
     sky: "#15061f",
+    skyTop: "#3b1054",
     fog: "#180824",
     floorEmissive: "#c026d3",
     rimColor: "#f0abfc",
@@ -96,11 +102,12 @@ export interface PlayerRig {
   bladeEdgeMesh: THREE.Mesh;
   guardMesh: THREE.Mesh;
   capeMesh: THREE.Mesh;
-  armorMat: THREE.MeshStandardMaterial;
-  trimMat: THREE.MeshStandardMaterial;
+  contactShadow: THREE.Mesh;
+  armorMat: THREE.MeshToonMaterial;
+  trimMat: THREE.MeshToonMaterial;
   coreMat: THREE.MeshStandardMaterial;
   bladeMat: THREE.MeshStandardMaterial;
-  capeMat: THREE.MeshStandardMaterial;
+  capeMat: THREE.MeshToonMaterial;
   auraRing: THREE.Mesh;
   whirlwindRing: THREE.Mesh;
   charExtras: Record<CharacterId, THREE.Group>;
@@ -111,10 +118,12 @@ export interface EnemyRig {
   bodyPivot: THREE.Group;
   leftLeg?: THREE.Mesh;
   rightLeg?: THREE.Mesh;
-  bodyMat: THREE.MeshStandardMaterial;
+  contactShadow: THREE.Mesh;
+  bodyMat: THREE.MeshToonMaterial;
   emissiveMat: THREE.MeshStandardMaterial;
   telegraphFill: THREE.Mesh;
   telegraphOuter: THREE.Mesh;
+  telegraphTicks: THREE.Mesh;
   hpBarFill: THREE.Mesh;
   hpBarGroup: THREE.Group;
   disposables: Array<{ dispose: () => void }>;
@@ -139,7 +148,95 @@ export interface ArenaEnvironment {
   shardMat: THREE.MeshStandardMaterial;
   shardInstancedMesh: THREE.InstancedMesh;
   shardMeta: ShardInstanceMeta[];
+  skyDome: THREE.Mesh;
+  skyTopMat: THREE.ShaderMaterial;
   waypointRing: THREE.Mesh;
+}
+
+// Shared toon ramp, outline & contact shadow assets (zero per-entity GPU texture allocation)
+let sharedToonGradientMap: THREE.DataTexture | null = null;
+let sharedOutlineMat: THREE.MeshBasicMaterial | null = null;
+let sharedContactShadowGeo: THREE.CircleGeometry | null = null;
+let sharedContactShadowMat: THREE.MeshBasicMaterial | null = null;
+
+function getSharedToonGradientMap(): THREE.DataTexture {
+  if (sharedToonGradientMap) return sharedToonGradientMap;
+  const data = new Uint8Array([
+    68, 72, 82, 255,
+    126, 134, 148, 255,
+    196, 204, 218, 255,
+    255, 255, 255, 255,
+  ]);
+  const tex = new THREE.DataTexture(data, 4, 1, THREE.RGBAFormat);
+  tex.minFilter = THREE.NearestFilter;
+  tex.magFilter = THREE.NearestFilter;
+  tex.generateMipmaps = false;
+  tex.needsUpdate = true;
+  sharedToonGradientMap = tex;
+  return tex;
+}
+
+function getSharedOutlineMat(): THREE.MeshBasicMaterial {
+  if (sharedOutlineMat) return sharedOutlineMat;
+  sharedOutlineMat = new THREE.MeshBasicMaterial({
+    color: "#050811",
+    side: THREE.BackSide,
+  });
+  return sharedOutlineMat;
+}
+
+function attachOutline(mesh: THREE.Mesh, scale = 1.055): void {
+  const outline = new THREE.Mesh(mesh.geometry, getSharedOutlineMat());
+  outline.scale.setScalar(scale);
+  outline.userData.isOutline = true;
+  outline.castShadow = false;
+  outline.receiveShadow = false;
+  mesh.add(outline);
+}
+
+export function setOutlinesEnabled(root: THREE.Object3D, enabled: boolean): void {
+  root.traverse((obj) => {
+    if (obj.userData?.isOutline) {
+      obj.visible = enabled;
+    }
+  });
+}
+
+function getSharedContactShadowAssets(): {
+  geo: THREE.CircleGeometry;
+  mat: THREE.MeshBasicMaterial;
+} {
+  if (!sharedContactShadowGeo) {
+    sharedContactShadowGeo = new THREE.CircleGeometry(0.82, 18);
+  }
+  if (!sharedContactShadowMat) {
+    const canvas = document.createElement("canvas");
+    canvas.width = 64;
+    canvas.height = 64;
+    const ctx = canvas.getContext("2d")!;
+    const grad = ctx.createRadialGradient(32, 32, 4, 32, 32, 30);
+    grad.addColorStop(0, "rgba(2, 6, 18, 0.72)");
+    grad.addColorStop(0.6, "rgba(2, 6, 18, 0.34)");
+    grad.addColorStop(1, "rgba(2, 6, 18, 0)");
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 64, 64);
+    const tex = new THREE.CanvasTexture(canvas);
+    sharedContactShadowMat = new THREE.MeshBasicMaterial({
+      map: tex,
+      transparent: true,
+      depthWrite: false,
+    });
+  }
+  return { geo: sharedContactShadowGeo, mat: sharedContactShadowMat };
+}
+
+function createContactShadowMesh(radiusScale = 1): THREE.Mesh {
+  const { geo, mat } = getSharedContactShadowAssets();
+  const shadow = new THREE.Mesh(geo, mat);
+  shadow.rotation.x = -Math.PI / 2;
+  shadow.position.y = 0.025;
+  shadow.scale.setScalar(radiusScale);
+  return shadow;
 }
 
 export interface WeatherSystem {
@@ -258,28 +355,68 @@ export function buildArenaEnvironment(textures: ProceduralTextureSet): ArenaEnvi
     metalness: 0.7,
   });
 
-  for (const p of ARENA_PILLARS) {
-    const pGroup = new THREE.Group();
-    pGroup.position.set(p.x, 0, p.z);
+  const dummy = new THREE.Object3D();
 
-    const col = new THREE.Mesh(pillarGeo, pillarMat);
-    col.position.y = p.height / 2;
-    col.castShadow = true;
-    col.receiveShadow = true;
-    pGroup.add(col);
+  // Instanced Arena Pillars (4 pillars -> 3 instanced draw calls instead of 12 individual meshes)
+  const pillarCount = ARENA_PILLARS.length;
+  const colInst = new THREE.InstancedMesh(pillarGeo, pillarMat, pillarCount);
+  colInst.castShadow = true;
+  colInst.receiveShadow = true;
+  const capInst = new THREE.InstancedMesh(pillarCapGeo, pillarMat, pillarCount);
+  capInst.castShadow = true;
+  const bandInst = new THREE.InstancedMesh(pillarBandGeo, runeBandMat, pillarCount);
 
-    const cap = new THREE.Mesh(pillarCapGeo, pillarMat);
-    cap.position.y = p.height + 0.15;
-    cap.castShadow = true;
-    pGroup.add(cap);
+  ARENA_PILLARS.forEach((p, idx) => {
+    dummy.rotation.set(0, 0, 0);
+    dummy.scale.setScalar(1);
+    dummy.position.set(p.x, p.height / 2, p.z);
+    dummy.updateMatrix();
+    colInst.setMatrixAt(idx, dummy.matrix);
 
-    const band = new THREE.Mesh(pillarBandGeo, runeBandMat);
-    band.rotation.x = Math.PI / 2;
-    band.position.y = 2.1;
-    pGroup.add(band);
+    dummy.position.set(p.x, p.height + 0.15, p.z);
+    dummy.updateMatrix();
+    capInst.setMatrixAt(idx, dummy.matrix);
 
-    group.add(pGroup);
-  }
+    dummy.position.set(p.x, 2.1, p.z);
+    dummy.rotation.set(Math.PI / 2, 0, 0);
+    dummy.updateMatrix();
+    bandInst.setMatrixAt(idx, dummy.matrix);
+  });
+  dummy.rotation.set(0, 0, 0);
+  colInst.instanceMatrix.needsUpdate = true;
+  capInst.instanceMatrix.needsUpdate = true;
+  bandInst.instanceMatrix.needsUpdate = true;
+  group.add(colInst, capInst, bandInst);
+
+  // Per-biome procedural gradient Sky Dome (no external textures)
+  const skyDomeGeo = new THREE.SphereGeometry(84, 24, 14);
+  const skyTopMat = new THREE.ShaderMaterial({
+    side: THREE.BackSide,
+    depthWrite: false,
+    fog: false,
+    uniforms: {
+      uBottomColor: { value: new THREE.Color("#091224") },
+      uTopColor: { value: new THREE.Color("#172e59") },
+    },
+    vertexShader: /* glsl */ `
+      varying float vH;
+      void main() {
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vH = clamp((wp.y + 12.0) / 86.0, 0.0, 1.0);
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform vec3 uBottomColor;
+      uniform vec3 uTopColor;
+      varying float vH;
+      void main() {
+        gl_FragColor = vec4(mix(uBottomColor, uTopColor, smoothstep(0.05, 0.85, vH)), 1.0);
+      }
+    `,
+  });
+  const skyDome = new THREE.Mesh(skyDomeGeo, skyTopMat);
+  group.add(skyDome);
 
   // Instanced floating astral monoliths (14 instances -> 1 draw call!)
   const shardCount = 14;
@@ -294,7 +431,6 @@ export function buildArenaEnvironment(textures: ProceduralTextureSet): ArenaEnvi
   const shardInstancedMesh = new THREE.InstancedMesh(shardGeo, shardMat, shardCount);
   shardInstancedMesh.frustumCulled = false;
   const shardMeta: ShardInstanceMeta[] = [];
-  const dummy = new THREE.Object3D();
 
   for (let i = 0; i < shardCount; i++) {
     const angle = (i / shardCount) * Math.PI * 2;
@@ -340,6 +476,8 @@ export function buildArenaEnvironment(textures: ProceduralTextureSet): ArenaEnvi
     shardMat,
     shardInstancedMesh,
     shardMeta,
+    skyDome,
+    skyTopMat,
     waypointRing,
   };
 }
@@ -355,6 +493,8 @@ export function applyBiomeToArena(
   const pal = BIOME_PALETTES[biome];
   scene.background = new THREE.Color(pal.sky);
   scene.fog = new THREE.FogExp2(pal.fog, viewDistance <= 90 ? 0.022 : 0.015);
+  arena.skyTopMat.uniforms.uBottomColor.value.set(pal.sky);
+  arena.skyTopMat.uniforms.uTopColor.value.set(pal.skyTop);
   arena.floorMat.emissive.set(pal.floorEmissive);
   arena.rimMat.color.set(pal.rimColor);
   arena.rimMat.emissive.set(pal.rimColor);
@@ -416,15 +556,16 @@ export function createPlayerRig(): PlayerRig {
   const bodyPivot = new THREE.Group();
   hipsPivot.add(bodyPivot);
 
-  const armorMat = new THREE.MeshStandardMaterial({
+  const gradientMap = getSharedToonGradientMap();
+  const armorMat = new THREE.MeshToonMaterial({
     color: "#1e293b",
-    metalness: 0.68,
-    roughness: 0.28,
+    gradientMap,
   });
-  const trimMat = new THREE.MeshStandardMaterial({
+  const trimMat = new THREE.MeshToonMaterial({
     color: "#f59e0b",
-    metalness: 0.82,
-    roughness: 0.24,
+    emissive: "#f59e0b",
+    emissiveIntensity: 0.15,
+    gradientMap,
   });
   const coreMat = new THREE.MeshStandardMaterial({
     color: "#38bdf8",
@@ -470,6 +611,7 @@ export function createPlayerRig(): PlayerRig {
   const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.25, 0.78, 8), armorMat);
   torso.position.y = 0.42;
   torso.castShadow = true;
+  attachOutline(torso, 1.07);
   bodyPivot.add(torso);
 
   const core = new THREE.Mesh(new THREE.OctahedronGeometry(0.15, 0), coreMat);
@@ -496,6 +638,7 @@ export function createPlayerRig(): PlayerRig {
   const head = new THREE.Mesh(new THREE.OctahedronGeometry(0.25, 1), armorMat);
   head.position.y = 0.14;
   head.castShadow = true;
+  attachOutline(head, 1.08);
   headPivot.add(head);
 
   const visorMesh = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.08, 0.14), coreMat);
@@ -505,12 +648,12 @@ export function createPlayerRig(): PlayerRig {
 
   // Flowing Cape
   const capeGeo = new THREE.PlaneGeometry(0.56, 1.0, 1, 2);
-  const capeMat = new THREE.MeshStandardMaterial({
+  const capeMat = new THREE.MeshToonMaterial({
     color: "#0284c7",
     emissive: "#0369a1",
-    emissiveIntensity: 0.45,
+    emissiveIntensity: 0.35,
     side: THREE.DoubleSide,
-    roughness: 0.6,
+    gradientMap,
   });
   const capeMesh = new THREE.Mesh(capeGeo, capeMat);
   capeMesh.position.set(0, 0.32, -0.32);
@@ -546,6 +689,7 @@ export function createPlayerRig(): PlayerRig {
 
   const bladeMesh = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.2, 1.38), bladeMat);
   bladeMesh.position.set(0, -0.26, 1.06);
+  attachOutline(bladeMesh, 1.09);
   armPivot.add(bladeMesh);
 
   const bladeEdgeMesh = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.24, 1.15), trimMat);
@@ -637,6 +781,9 @@ export function createPlayerRig(): PlayerRig {
   whirlwindRing.visible = false;
   root.add(whirlwindRing);
 
+  const contactShadow = createContactShadowMesh(0.95);
+  root.add(contactShadow);
+
   return {
     root,
     hipsPivot,
@@ -651,6 +798,7 @@ export function createPlayerRig(): PlayerRig {
     bladeEdgeMesh,
     guardMesh,
     capeMesh,
+    contactShadow,
     armorMat,
     trimMat,
     coreMat,
@@ -708,8 +856,20 @@ export function applyPlayerAppearance(
   rig.capeMat.emissive.set(cape);
 
   const bladeColor = weapon?.bladeColor ?? coreGlow;
+  const rarityGlow =
+    weapon?.rarity === "legendary"
+      ? 2.1
+      : weapon?.rarity === "epic"
+        ? 1.7
+        : weapon?.rarity === "rare"
+          ? 1.35
+          : 0.95;
   rig.bladeMat.color.set(bladeColor);
   rig.bladeMat.emissive.set(bladeColor);
+  rig.bladeMat.emissiveIntensity = rarityGlow;
+  rig.trimMat.emissive.set(trim);
+  rig.trimMat.emissiveIntensity =
+    skin.rarity === "legendary" || weapon?.rarity === "legendary" ? 0.45 : 0.16;
 
   const scale = getBladeScale(weapon?.bladeStyle);
   rig.bladeMesh.scale.set(...scale.bladeScale);
@@ -788,10 +948,10 @@ export function createEnemyRig(archetype: EnemyArchetype, attackRadius: number):
   };
 
   const theme = palette[archetype];
-  const bodyMat = new THREE.MeshStandardMaterial({
+  const gradientMap = getSharedToonGradientMap();
+  const bodyMat = new THREE.MeshToonMaterial({
     color: theme.body,
-    metalness: 0.58,
-    roughness: 0.36,
+    gradientMap,
   });
   const emissiveMat = new THREE.MeshStandardMaterial({
     color: theme.glow,
@@ -808,6 +968,7 @@ export function createEnemyRig(archetype: EnemyArchetype, attackRadius: number):
     const prism = new THREE.Mesh(shared.sharedWeaverCoreGeo, bodyMat);
     prism.position.y = 1.25;
     prism.castShadow = true;
+    attachOutline(prism, 1.07);
     bodyPivot.add(prism);
 
     const halo = new THREE.Mesh(shared.sharedWeaverHaloGeo, emissiveMat);
@@ -818,6 +979,7 @@ export function createEnemyRig(archetype: EnemyArchetype, attackRadius: number):
     const obelisk = new THREE.Mesh(shared.sharedShrineGeo, bodyMat);
     obelisk.position.y = 1.25;
     obelisk.castShadow = true;
+    attachOutline(obelisk, 1.06);
     bodyPivot.add(obelisk);
 
     const crystal = new THREE.Mesh(shared.sharedShrineCrystalGeo, emissiveMat);
@@ -827,6 +989,7 @@ export function createEnemyRig(archetype: EnemyArchetype, attackRadius: number):
     const cloak = new THREE.Mesh(shared.sharedPhantomCloakGeo, bodyMat);
     cloak.position.y = 0.95;
     cloak.castShadow = true;
+    attachOutline(cloak, 1.07);
     bodyPivot.add(cloak);
 
     const bladeL = new THREE.Mesh(shared.sharedPhantomBladeGeo, emissiveMat);
@@ -840,6 +1003,7 @@ export function createEnemyRig(archetype: EnemyArchetype, attackRadius: number):
     const core = new THREE.Mesh(shared.sharedBossCoreGeo, bodyMat);
     core.position.y = 1.45;
     core.castShadow = true;
+    attachOutline(core, 1.05);
     bodyPivot.add(core);
 
     const crown = new THREE.Mesh(shared.sharedBossCrownGeo, emissiveMat);
@@ -870,6 +1034,7 @@ export function createEnemyRig(archetype: EnemyArchetype, attackRadius: number):
     const torso = new THREE.Mesh(geo1, bodyMat);
     torso.position.y = 0.85 * theme.scale;
     torso.castShadow = true;
+    attachOutline(torso, 1.07);
     bodyPivot.add(torso);
 
     const eye = new THREE.Mesh(geo2, emissiveMat);
@@ -900,21 +1065,29 @@ export function createEnemyRig(archetype: EnemyArchetype, attackRadius: number):
   }
 
   const outerRadius = Math.max(0.9, attackRadius);
-  const teleOuterGeo = new THREE.RingGeometry(outerRadius - 0.12, outerRadius, 32);
+  const teleOuterGeo = new THREE.RingGeometry(outerRadius - 0.13, outerRadius, 8);
   const teleOuterMat = new THREE.MeshBasicMaterial({
     color: "#ef4444",
     transparent: true,
-    opacity: 0.9,
+    opacity: 0.92,
     side: THREE.DoubleSide,
   });
-  const teleFillGeo = new THREE.CircleGeometry(outerRadius, 32);
+  const teleFillGeo = new THREE.CircleGeometry(outerRadius, 28);
   const teleFillMat = new THREE.MeshBasicMaterial({
     color: "#f43f5e",
     transparent: true,
-    opacity: 0.32,
+    opacity: 0.34,
     side: THREE.DoubleSide,
   });
-  disposables.push(teleOuterGeo, teleOuterMat, teleFillGeo, teleFillMat);
+  // Geometric diamond reticle for shape+color readability (enhanced in colorblind mode)
+  const teleTicksGeo = new THREE.RingGeometry(outerRadius * 0.56, outerRadius * 0.65, 4);
+  const teleTicksMat = new THREE.MeshBasicMaterial({
+    color: "#fbbf24",
+    transparent: true,
+    opacity: 0.78,
+    side: THREE.DoubleSide,
+  });
+  disposables.push(teleOuterGeo, teleOuterMat, teleFillGeo, teleFillMat, teleTicksGeo, teleTicksMat);
 
   const telegraphOuter = new THREE.Mesh(teleOuterGeo, teleOuterMat);
   telegraphOuter.rotation.x = -Math.PI / 2;
@@ -927,6 +1100,15 @@ export function createEnemyRig(archetype: EnemyArchetype, attackRadius: number):
   telegraphFill.position.y = 0.035;
   telegraphFill.visible = false;
   root.add(telegraphFill);
+
+  const telegraphTicks = new THREE.Mesh(teleTicksGeo, teleTicksMat);
+  telegraphTicks.rotation.x = -Math.PI / 2;
+  telegraphTicks.position.y = 0.044;
+  telegraphTicks.visible = false;
+  root.add(telegraphTicks);
+
+  const contactShadow = createContactShadowMesh(theme.scale * 0.95);
+  root.add(contactShadow);
 
   const hpBarGroup = new THREE.Group();
   hpBarGroup.position.y =
@@ -944,14 +1126,54 @@ export function createEnemyRig(archetype: EnemyArchetype, attackRadius: number):
     bodyPivot,
     leftLeg,
     rightLeg,
+    contactShadow,
     bodyMat,
     emissiveMat,
     telegraphFill,
     telegraphOuter,
+    telegraphTicks,
     hpBarFill,
     hpBarGroup,
     disposables,
   };
+}
+
+export function applyTelegraphStyle(rig: EnemyRig, colorblind: boolean): void {
+  const outerMat = rig.telegraphOuter.material as THREE.MeshBasicMaterial;
+  const fillMat = rig.telegraphFill.material as THREE.MeshBasicMaterial;
+  const ticksMat = rig.telegraphTicks.material as THREE.MeshBasicMaterial;
+  if (colorblind) {
+    outerMat.color.set("#f59e0b");
+    fillMat.color.set("#0284c7");
+    fillMat.opacity = 0.38;
+    ticksMat.color.set("#facc15");
+    ticksMat.opacity = 0.95;
+  } else {
+    outerMat.color.set("#ef4444");
+    fillMat.color.set("#f43f5e");
+    fillMat.opacity = 0.32;
+    ticksMat.color.set("#fbbf24");
+    ticksMat.opacity = 0.65;
+  }
+}
+
+export function createSwordTrailMesh(): {
+  mesh: THREE.Mesh;
+  mat: THREE.MeshBasicMaterial;
+  geo: THREE.RingGeometry;
+} {
+  const geo = new THREE.RingGeometry(1.05, 2.65, 24, 1, -0.95, 1.9);
+  const mat = new THREE.MeshBasicMaterial({
+    color: "#38bdf8",
+    transparent: true,
+    opacity: 0.85,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.rotation.x = -Math.PI / 2;
+  mesh.visible = false;
+  return { mesh, mat, geo };
 }
 
 export function disposeEnemyRig(rig: EnemyRig): void {

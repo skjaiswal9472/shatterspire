@@ -1,6 +1,17 @@
+import type { ArenaBiome } from "@/game/types";
+
+const BIOME_SCALES: Record<ArenaBiome, number[]> = {
+  sunspire: [146.83, 174.61, 196.0, 220.0, 261.63, 220.0, 196.0, 174.61], // D minor pentatonic
+  frostlight: [130.81, 164.81, 196.0, 246.94, 293.66, 246.94, 196.0, 164.81], // C Lydian shimmer
+  obsidian: [110.0, 116.54, 146.83, 164.81, 174.61, 164.81, 146.83, 116.54], // A Phrygian drive
+  stormwatch: [164.81, 196.0, 220.0, 246.94, 293.66, 246.94, 220.0, 196.0], // E Dorian pulse
+  twilight: [185.0, 220.0, 246.94, 277.18, 329.63, 277.18, 246.94, 220.0], // F# mystic
+};
+
 export class SoundEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
+  private masterFilter: BiquadFilterNode | null = null;
   private sfxGain: GainNode | null = null;
   private musicGain: GainNode | null = null;
   private sfxVolume = 0.65;
@@ -10,6 +21,9 @@ export class SoundEngine {
   private pulseTimer: ReturnType<typeof setInterval> | null = null;
   private pulseStep = 0;
   private combatIntensity = 0;
+  private bossStemActive = false;
+  private currentBiome: ArenaBiome = "sunspire";
+  private muffled = false;
 
   public unlock(): void {
     if (typeof window === "undefined") return;
@@ -23,7 +37,14 @@ export class SoundEngine {
         this.ctx = new AudioCtx();
         this.masterGain = this.ctx.createGain();
         this.masterGain.gain.value = 0.85;
-        this.masterGain.connect(this.ctx.destination);
+
+        this.masterFilter = this.ctx.createBiquadFilter();
+        this.masterFilter.type = "lowpass";
+        this.masterFilter.frequency.value = 18000;
+        this.masterFilter.Q.value = 0.7;
+
+        this.masterGain.connect(this.masterFilter);
+        this.masterFilter.connect(this.ctx.destination);
 
         this.sfxGain = this.ctx.createGain();
         this.sfxGain.gain.value = this.sfxVolume;
@@ -57,34 +78,55 @@ export class SoundEngine {
     this.combatIntensity = Math.max(0, Math.min(1, intensity));
   }
 
+  public setBiome(biome: ArenaBiome): void {
+    this.currentBiome = biome;
+  }
+
+  public setBossActive(active: boolean): void {
+    this.bossStemActive = active;
+  }
+
+  public setMuffle(active: boolean): void {
+    if (this.muffled === active) return;
+    this.muffled = active;
+    if (this.masterFilter && this.ctx) {
+      this.masterFilter.frequency.setTargetAtTime(
+        active ? 440 : 18000,
+        this.ctx.currentTime,
+        active ? 0.012 : 0.06,
+      );
+    }
+  }
+
   public startPulse(): void {
     if (typeof window === "undefined" || this.pulseTimer !== null) return;
-    const scale = [110, 130.81, 146.83, 164.81, 196, 164.81, 146.83, 130.81];
     this.pulseTimer = setInterval(() => {
       if (!this.ctx || !this.musicGain || this.ctx.state !== "running" || this.musicVolume <= 0.01) {
         return;
       }
+      const scale = BIOME_SCALES[this.currentBiome] ?? BIOME_SCALES.sunspire;
       const now = this.ctx.currentTime;
       const isMenuAmbience = this.combatIntensity <= 0.05;
       const freq = scale[this.pulseStep % scale.length];
-      this.pulseStep++;
+      const stepIdx = this.pulseStep++;
 
-      if (isMenuAmbience && this.pulseStep % 2 !== 0) return;
+      if (isMenuAmbience && stepIdx % 2 !== 0) return;
 
+      // Stem 1: Base tonal arpeggio / pad
       const osc = this.ctx.createOscillator();
       const filter = this.ctx.createBiquadFilter();
       const gain = this.ctx.createGain();
 
       osc.type = isMenuAmbience ? "sine" : "triangle";
-      osc.frequency.setValueAtTime(freq * (this.pulseStep % 4 === 0 ? 0.5 : 1), now);
+      osc.frequency.setValueAtTime(freq * (stepIdx % 4 === 0 ? 0.5 : 1), now);
 
       filter.type = "lowpass";
       filter.frequency.setValueAtTime(
-        isMenuAmbience ? 320 : 260 + this.combatIntensity * 740,
+        isMenuAmbience ? 320 : 280 + this.combatIntensity * 820,
         now,
       );
 
-      const peak = isMenuAmbience ? 0.045 : 0.11 * (0.4 + this.combatIntensity * 0.6);
+      const peak = isMenuAmbience ? 0.042 : 0.1 * (0.45 + this.combatIntensity * 0.55);
       const dur = isMenuAmbience ? 0.65 : 0.34;
       gain.gain.setValueAtTime(0.0001, now);
       gain.gain.linearRampToValueAtTime(peak, now + 0.03);
@@ -96,7 +138,41 @@ export class SoundEngine {
 
       osc.start(now);
       osc.stop(now + dur + 0.03);
-    }, 360);
+
+      // Stem 2: Combat bass pulse when in active wave
+      if (!isMenuAmbience && this.combatIntensity >= 0.3 && stepIdx % 2 === 0) {
+        const bass = this.ctx.createOscillator();
+        const bGain = this.ctx.createGain();
+        bass.type = "sawtooth";
+        bass.frequency.setValueAtTime(scale[0] * 0.5, now);
+        const bFilter = this.ctx.createBiquadFilter();
+        bFilter.type = "lowpass";
+        bFilter.frequency.setValueAtTime(210, now);
+        bGain.gain.setValueAtTime(0.0001, now);
+        bGain.gain.linearRampToValueAtTime(0.065 * this.combatIntensity, now + 0.02);
+        bGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.24);
+        bass.connect(bFilter);
+        bFilter.connect(bGain);
+        bGain.connect(this.musicGain);
+        bass.start(now);
+        bass.stop(now + 0.26);
+      }
+
+      // Stem 3: Boss urgent upper harmony stem
+      if (this.bossStemActive && stepIdx % 2 === 1) {
+        const lead = this.ctx.createOscillator();
+        const lGain = this.ctx.createGain();
+        lead.type = "square";
+        lead.frequency.setValueAtTime(freq * 2, now);
+        lGain.gain.setValueAtTime(0.0001, now);
+        lGain.gain.linearRampToValueAtTime(0.035, now + 0.015);
+        lGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.18);
+        lead.connect(lGain);
+        lGain.connect(this.musicGain);
+        lead.start(now);
+        lead.stop(now + 0.2);
+      }
+    }, 340);
   }
 
   public dispose(): void {

@@ -3,27 +3,43 @@ import { AnalyticsClient } from "@/game/analytics/AnalyticsClient";
 import {
   applyBiomeToArena,
   applyPlayerAppearance,
+  applyTelegraphStyle,
   buildArenaEnvironment,
   configureWeatherTheme,
   createCollectibleMesh,
   createCrystalNodeMesh,
   createEnemyRig,
   createPlayerRig,
+  createSwordTrailMesh,
   createTreasureChestMesh,
   createWeatherParticles,
   disposeEnemyRig,
+  setOutlinesEnabled,
   type ArenaEnvironment,
   type EnemyRig,
   type PlayerRig,
   type WeatherSystem,
 } from "@/game/assets/MeshFactory";
+import { PostProcessPipeline } from "@/game/assets/PostProcessPipeline";
 import { createProceduralTextures, type ProceduralTextureSet } from "@/game/assets/TextureFactory";
 import { SoundEngine } from "@/game/audio/SoundEngine";
 import { getCharacterById, getEquipmentById, getSkinById } from "@/game/config/catalog";
-import { GRAPHICS_PRESETS } from "@/game/config/graphics";
+import { getEffectivePostSettings, GRAPHICS_PRESETS } from "@/game/config/graphics";
 import { getMissionById } from "@/game/config/missions";
 import { computePlayerStats, rollRelicChoices } from "@/game/config/relics";
 import { ENEMY_CONFIGS, getWaveSpawns, MAX_STORY_WAVES } from "@/game/config/waves";
+import {
+  advanceStaggerMeter,
+  canTriggerCoyoteJump,
+  computeAttackHitstop,
+  COYOTE_TIME_SEC,
+  decayInputBuffer,
+  findSoftLockYaw,
+  queueBufferedAction,
+  STAGGER_THRESHOLD_BOSS,
+  STAGGER_THRESHOLD_STANDARD,
+  type InputBufferState,
+} from "@/game/engine/combatFeel";
 import {
   ARENA_RADIUS,
   circleOverlap,
@@ -32,9 +48,15 @@ import {
   normalizeAngle,
   resolveArenaAndPillars,
 } from "@/game/physics/collision";
-import { createDefaultProfile } from "@/game/progression/ProfileStore";
+import {
+  createDefaultProfile,
+  DEFAULT_ACCESSIBILITY_SETTINGS,
+  normalizeAccessibilitySettings,
+} from "@/game/progression/ProfileStore";
 import type {
+  AccessibilitySettings,
   ArenaBiome,
+  DamageNumberEvent,
   EnemyArchetype,
   GameHudSnapshot,
   GraphicsPreferences,
@@ -66,15 +88,34 @@ interface EnemyEntity {
   cooldownDuration: number;
   damage: number;
   scoreValue: number;
-  state: "chase" | "telegraph" | "cooldown";
+  state: "chase" | "telegraph" | "cooldown" | "staggered";
   stateTimer: number;
   telegraphTriggeredEcho: boolean;
   hitFlashTimer: number;
+  staggerValue: number;
+  maxStagger: number;
+  flinchTimer: number;
   burnTimer?: number;
   burnDps?: number;
   burnTickAccum?: number;
   chillTimer?: number;
   rig: EnemyRig | null;
+}
+
+interface PooledSwordTrail {
+  mesh: THREE.Mesh;
+  mat: THREE.MeshBasicMaterial;
+  geo: THREE.RingGeometry;
+  active: boolean;
+  life: number;
+  maxLife: number;
+}
+
+interface FloatingDamageEntry extends DamageNumberEvent {
+  worldX: number;
+  worldY: number;
+  worldZ: number;
+  life: number;
 }
 
 interface ProjectileEntity {
@@ -177,6 +218,10 @@ export class ShatterspireEngine {
   private sparkInstancedMesh: THREE.InstancedMesh | null = null;
   private readonly tempObj = new THREE.Object3D();
   private readonly tempColor = new THREE.Color();
+  private readonly tempProjVec = new THREE.Vector3();
+  private postProcess: PostProcessPipeline | null = null;
+  private readonly trailPool: PooledSwordTrail[] = [];
+  private trailPoolCursor = 0;
 
   private sparkGeo: THREE.BoxGeometry | null = null;
   private ringGeo: THREE.RingGeometry | null = null;
@@ -192,9 +237,21 @@ export class ShatterspireEngine {
   private currentFps = 60;
   private low1PctFps = 60;
   private avgFrameMs = 16.6;
+  private worstFrameMs = 16.6;
   private hudEmitAccum = 0;
   private lowFpsAccum = 0;
   private autoScaledQuality = false;
+
+  // Phase 1 Game Feel, Accessibility, Damage Popups & Subtitles
+  private accessibility: AccessibilitySettings = { ...DEFAULT_ACCESSIBILITY_SETTINGS };
+  private inputBuffer: InputBufferState = { action: null, timer: 0 };
+  private coyoteTimer = 0;
+  private cameraFovOffset = 0;
+  private screenFlashColor: string | null = null;
+  private screenFlashAlpha = 0;
+  private attackSquash = 0;
+  private readonly damageNumbers: FloatingDamageEntry[] = [];
+  private readonly subtitles: Array<{ id: string; key: string; life: number }> = [];
 
   // Profile & mission state
   private profile: PlayerProfile;
@@ -318,6 +375,7 @@ export class ShatterspireEngine {
       this.graphicsPrefs = { ...GRAPHICS_PRESETS[this.graphicsQuality] };
     }
     this.profile = options.initialProfile ?? createDefaultProfile();
+    this.accessibility = normalizeAccessibilitySettings(this.profile.accessibility);
     this.activeMission = getMissionById(this.profile.activeMissionId);
     this.activeBiome = this.activeMission.biome;
     this.activeWeather = this.activeMission.weather;
@@ -402,12 +460,26 @@ export class ShatterspireEngine {
     this.arena = buildArenaEnvironment(this.textures);
     scene.add(this.arena.group);
 
-    this.weatherSystem = createWeatherParticles(240);
+    this.weatherSystem = createWeatherParticles(300);
     scene.add(this.weatherSystem.points);
 
     this.playerRig = createPlayerRig();
     this.playerRig.root.position.set(this.playerPos.x, 0, this.playerPos.z);
     scene.add(this.playerRig.root);
+
+    // Pooled sword slash arc ribbons
+    for (let i = 0; i < 6; i++) {
+      const trail = createSwordTrailMesh();
+      scene.add(trail.mesh);
+      this.trailPool.push({
+        ...trail,
+        active: false,
+        life: 0,
+        maxLife: 0.16,
+      });
+    }
+
+    this.postProcess = new PostProcessPipeline(renderer, scene, camera, width, height);
 
     this.sparkGeo = new THREE.BoxGeometry(0.14, 0.14, 0.14);
     const sparkMat = new THREE.MeshBasicMaterial({ color: "#ffffff" });
@@ -470,21 +542,53 @@ export class ShatterspireEngine {
 
   public setProfile(profile: PlayerProfile): void {
     this.profile = profile;
+    this.accessibility = normalizeAccessibilitySettings(profile.accessibility);
     this.syncPlayerAppearance();
     const stats = computePlayerStats(this.relics, this.profile);
     this.playerMaxHp = stats.maxHp;
     if (this.screen === "title") {
       this.playerHp = this.playerMaxHp;
     }
+    this.syncEnemyAccessibilityStyles();
     this.emitHudSnapshot();
   }
 
-  private syncPlayerAppearance(): void {
-    if (!this.playerRig) return;
-    const skin = getSkinById(this.profile.equippedSkin);
-    const weapon = getEquipmentById(this.profile.equipped.weapon);
-    const character = getCharacterById(this.profile.equippedCharacter);
-    applyPlayerAppearance(this.playerRig, skin, weapon, character);
+  private syncEnemyAccessibilityStyles(): void {
+    const outlines = getEffectivePostSettings(
+      this.graphicsPrefs,
+      this.accessibility.reducedMotion,
+    ).outlinesEnabled;
+    if (this.playerRig) {
+      setOutlinesEnabled(this.playerRig.root, outlines);
+    }
+    for (const e of this.enemies) {
+      if (e.rig) {
+        applyTelegraphStyle(e.rig, this.accessibility.colorblindTelegraphs);
+        setOutlinesEnabled(e.rig.root, outlines);
+      }
+    }
+  }
+
+  private pushSubtitle(key: string): void {
+    if (!this.accessibility.audioSubtitles) return;
+    const existing = this.subtitles.find((s) => s.key === key);
+    if (existing) {
+      existing.life = 2.1;
+      return;
+    }
+    this.subtitles.push({ id: `sub_${++this.entityCounter}`, key, life: 2.1 });
+    if (this.subtitles.length > 3) {
+      this.subtitles.shift();
+    }
+  }
+
+  private triggerScreenFlash(color: string, baseAlpha: number): void {
+    if (this.accessibility.flashIntensity <= 0.01) return;
+    const scale = this.accessibility.reducedMotion
+      ? this.accessibility.flashIntensity * 0.35
+      : this.accessibility.flashIntensity;
+    this.screenFlashColor = color;
+    this.screenFlashAlpha = Math.min(0.65, Math.max(this.screenFlashAlpha, baseAlpha * scale));
   }
 
   private applyMissionAtmosphere(): void {
@@ -493,6 +597,8 @@ export class ShatterspireEngine {
     if (this.weatherSystem) {
       configureWeatherTheme(this.weatherSystem, this.activeWeather);
     }
+    this.postProcess?.setBiome(this.activeBiome);
+    this.sound.setBiome(this.activeBiome);
   }
 
   public previewBiome(biome: ArenaBiome, weather: WeatherType): void {
@@ -595,6 +701,14 @@ export class ShatterspireEngine {
     }
   };
 
+  private syncPlayerAppearance(): void {
+    if (!this.playerRig) return;
+    const skin = getSkinById(this.profile.equippedSkin);
+    const weapon = getEquipmentById(this.profile.equipped.weapon);
+    const character = getCharacterById(this.profile.equippedCharacter);
+    applyPlayerAppearance(this.playerRig, skin, weapon, character);
+  }
+
   private onResize = (): void => {
     if (!this.container || !this.renderer || !this.camera) return;
     const w = Math.max(320, this.container.clientWidth || window.innerWidth);
@@ -602,6 +716,7 @@ export class ShatterspireEngine {
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
+    this.postProcess?.setSize(w, h, this.renderer.getPixelRatio());
   };
 
   private bindDomInputs(): void {
@@ -647,6 +762,7 @@ export class ShatterspireEngine {
       this.currentFps = Math.min(240, Math.round(1000 / Math.max(1, this.avgFrameMs)));
       const sorted = this.frameMsSamples.slice().sort((a, b) => b - a);
       const p99Ms = sorted[Math.min(sorted.length - 1, Math.max(0, Math.floor(sorted.length * 0.01)))];
+      this.worstFrameMs = sorted[0] ?? this.avgFrameMs;
       this.low1PctFps = Math.min(this.currentFps, Math.round(1000 / Math.max(1, p99Ms)));
 
       // Adaptive FPS protection: step down shadows/resolution gently if sustained <34 FPS on High/Ultra
@@ -707,8 +823,18 @@ export class ShatterspireEngine {
         this.dirLight.shadow.map = null;
       }
       const maxDpr = prefs.quality === "ultra" ? 2 : prefs.quality === "high" ? 1.5 : 1.25;
-      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxDpr) * prefs.resolutionScale);
+      const dpr = Math.min(window.devicePixelRatio || 1, maxDpr) * prefs.resolutionScale;
+      this.renderer.setPixelRatio(dpr);
       this.renderer.toneMappingExposure = prefs.postBloomTint ? 1.18 : 1.02;
+      if (this.container) {
+        const w = Math.max(320, this.container.clientWidth || window.innerWidth);
+        const h = Math.max(240, this.container.clientHeight || window.innerHeight);
+        const postPr = prefs.quality === "medium" ? Math.min(1.0, dpr * 0.85) : dpr;
+        this.postProcess?.setSize(w, h, postPr);
+      }
+    }
+    if (this.arena) {
+      this.arena.skyDome.visible = prefs.quality !== "low";
     }
     if (this.camera) {
       this.camera.far = prefs.viewDistance;
@@ -717,6 +843,7 @@ export class ShatterspireEngine {
     if (this.weatherSystem) {
       this.weatherSystem.points.visible = prefs.particleDensity >= 0.4 && prefs.quality !== "low";
     }
+    this.syncEnemyAccessibilityStyles();
   }
 
   public setTouchMove(x: number, z: number): void {
@@ -749,6 +876,16 @@ export class ShatterspireEngine {
     this.elapsedMs = 0;
     this.hitstopTimer = 0;
     this.screenShake = 0;
+    this.cameraFovOffset = 0;
+    this.screenFlashAlpha = 0;
+    this.screenFlashColor = null;
+    this.attackSquash = 0;
+    this.inputBuffer = { action: null, timer: 0 };
+    this.coyoteTimer = 0;
+    this.damageNumbers.length = 0;
+    this.subtitles.length = 0;
+    this.sound.setMuffle(false);
+    this.sound.setBossActive(false);
 
     const stats = computePlayerStats([], this.profile);
     this.playerPos = { x: 0, z: 5.5 };
@@ -970,9 +1107,17 @@ export class ShatterspireEngine {
     const maxHp = Math.round(cfg.maxHp * scaleMult);
     const rig = this.scene ? createEnemyRig(archetype, cfg.attackRadius) : null;
     if (rig && this.scene) {
+      applyTelegraphStyle(rig, this.accessibility.colorblindTelegraphs);
+      setOutlinesEnabled(
+        rig.root,
+        getEffectivePostSettings(this.graphicsPrefs, this.accessibility.reducedMotion).outlinesEnabled,
+      );
       rig.root.position.set(x, 0, z);
       this.scene.add(rig.root);
     }
+
+    const isBossType = archetype === "warden_boss" || archetype === "twilight_boss";
+    const maxStagger = isBossType ? STAGGER_THRESHOLD_BOSS : STAGGER_THRESHOLD_STANDARD;
 
     const enemy: EnemyEntity = {
       id: `enemy_${++this.entityCounter}`,
@@ -994,6 +1139,9 @@ export class ShatterspireEngine {
       stateTimer: archetype === "training_dummy" ? 0.6 : 0.4 + Math.random() * 0.5,
       telegraphTriggeredEcho: false,
       hitFlashTimer: 0,
+      staggerValue: 0,
+      maxStagger,
+      flinchTimer: 0,
       rig,
     };
     this.enemies.push(enemy);
@@ -1076,15 +1224,79 @@ export class ShatterspireEngine {
     this.emitHudSnapshot();
   }
 
+  private addShake(base: number): void {
+    if (this.accessibility.shakeIntensity <= 0.01) return;
+    const motionMult = this.accessibility.reducedMotion ? 0.25 : 1;
+    this.screenShake = Math.max(
+      this.screenShake,
+      base * this.accessibility.shakeIntensity * motionMult,
+    );
+  }
+
+  private spawnSwordTrailVfx(color: string, yaw: number, range: number): void {
+    if (!this.scene || this.trailPool.length === 0 || this.accessibility.reducedMotion) return;
+    const slot = this.trailPool[this.trailPoolCursor % this.trailPool.length];
+    this.trailPoolCursor = (this.trailPoolCursor + 1) % this.trailPool.length;
+    slot.active = true;
+    slot.life = 0.16;
+    slot.maxLife = 0.16;
+    slot.mat.color.set(color);
+    slot.mat.opacity = 0.85;
+    slot.mesh.position.set(this.playerPos.x, 1.0 + this.playerY, this.playerPos.z);
+    slot.mesh.rotation.z = yaw - Math.PI / 2 + (this.comboStep % 2 === 0 ? -0.25 : 0.25);
+    const scale = range / 2.65;
+    slot.mesh.scale.setScalar(scale);
+    slot.mesh.visible = true;
+  }
+
+  private spawnDamagePopup(
+    worldX: number,
+    worldY: number,
+    worldZ: number,
+    amount: number,
+    opts: { isCrit?: boolean; isHeal?: boolean; isSuper?: boolean; color?: string } = {},
+  ): void {
+    if (!this.accessibility.damageNumbers || amount <= 0) return;
+    let xPct = 50;
+    let yPct = 44;
+    if (this.camera) {
+      this.tempProjVec.set(worldX, worldY, worldZ).project(this.camera);
+      xPct = Math.max(8, Math.min(92, (this.tempProjVec.x * 0.5 + 0.5) * 100));
+      yPct = Math.max(10, Math.min(82, (-this.tempProjVec.y * 0.5 + 0.5) * 100));
+    }
+    this.damageNumbers.push({
+      id: `dmg_${++this.entityCounter}`,
+      xPct: Number(xPct.toFixed(1)),
+      yPct: Number(yPct.toFixed(1)),
+      worldX,
+      worldY,
+      worldZ,
+      amount: Math.round(amount),
+      isCrit: Boolean(opts.isCrit),
+      isHeal: Boolean(opts.isHeal),
+      isSuper: Boolean(opts.isSuper),
+      color: opts.color ?? (opts.isCrit ? "#fde047" : opts.isHeal ? "#34d399" : "#f8fafc"),
+      life: 0.65,
+    });
+    if (this.damageNumbers.length > 14) {
+      this.damageNumbers.shift();
+    }
+  }
+
   public triggerStrike(): boolean {
-    if (this.screen !== "playing" || this.attackCooldown > 0) return false;
+    if (this.screen !== "playing") return false;
+    if (this.attackCooldown > 0) {
+      this.inputBuffer = queueBufferedAction("strike");
+      return false;
+    }
     const stats = computePlayerStats(this.relics, this.profile);
     const weaponDef = getEquipmentById(this.profile.equipped.weapon);
 
     this.orientPlayerForAttack();
 
-    this.attackCooldown = 0.25 * stats.attackCooldownMultiplier;
+    this.attackCooldown = 0.24 * stats.attackCooldownMultiplier;
     this.attackAnimTimer = 0.18;
+    this.attackSquash = 0.24;
     this.comboResetTimer = 0.85;
 
     const stepDamage = this.comboStep === 2 ? 38 : this.comboStep === 1 ? 28 : 24;
@@ -1096,21 +1308,23 @@ export class ShatterspireEngine {
     const knockbackBase =
       (this.comboStep === 2 ? 4.8 : 2.6) *
       (stats.weaponEffect === "heavy_knockback" ? 1.38 : 1.0);
+    const slashColor = isCrit ? "#fde047" : (weaponDef?.bladeColor ?? "#38bdf8");
 
     this.sound.playSlash(this.comboStep);
+    this.spawnSwordTrailVfx(slashColor, this.playerYaw, range);
     this.spawnRingVfx(
       this.playerPos.x,
       this.playerPos.z,
       0.7,
       range * 0.9,
-      isCrit ? "#fde047" : (weaponDef?.bladeColor ?? "#38bdf8"),
+      slashColor,
       0.16,
     );
 
     let hitAny = false;
     for (const enemy of [...this.enemies]) {
       if (isTargetInAttackArc(this.playerPos, this.playerYaw, enemy.pos, enemy.radius, range, halfArc)) {
-        this.damageEnemy(enemy, damage, knockbackBase, this.comboStep === 2 || isCrit);
+        this.damageEnemy(enemy, damage, knockbackBase, this.comboStep === 2 || isCrit, isCrit, false);
         this.applyWeaponHitEffect(enemy, damage, stats.weaponEffect);
         hitAny = true;
       }
@@ -1120,6 +1334,7 @@ export class ShatterspireEngine {
       this.critHits++;
       this.lastCritTimestamp = this.elapsedMs;
       this.sound.playCrit();
+      this.triggerScreenFlash("#fde047", 0.14);
       this.spawnSparks(this.playerPos.x, 1.1, this.playerPos.z, "#fde047", 10);
     }
 
@@ -1141,9 +1356,18 @@ export class ShatterspireEngine {
       }
     }
 
-    if (hitAny && (this.comboStep === 2 || isCrit)) {
-      this.hitstopTimer = Math.max(this.hitstopTimer, 0.025);
-      this.screenShake = Math.max(this.screenShake, 0.16);
+    if (hitAny) {
+      const weightStop = computeAttackHitstop({
+        comboStep: this.comboStep,
+        isCrit,
+        isShatter: false,
+        resonanceUsed: 0,
+        reducedMotion: this.accessibility.reducedMotion,
+      });
+      this.hitstopTimer = Math.max(this.hitstopTimer, weightStop);
+      if (this.comboStep === 2 || isCrit) {
+        this.addShake(0.18);
+      }
     }
 
     this.comboStep = (this.comboStep + 1) % 3;
@@ -1193,6 +1417,11 @@ export class ShatterspireEngine {
     this.healingCooldown = stats.healSkillCooldownSec;
     this.playerHp = Math.min(this.playerMaxHp, this.playerHp + stats.healSkillAmount);
     this.sound.playHeal();
+    this.pushSubtitle("sub.heal");
+    this.spawnDamagePopup(this.playerPos.x, 2.0, this.playerPos.z, stats.healSkillAmount, {
+      isHeal: true,
+      color: "#34d399",
+    });
     this.spawnRingVfx(this.playerPos.x, this.playerPos.z, 0.4, 2.8, "#34d399", 0.32);
     this.spawnSparks(this.playerPos.x, 1.0, this.playerPos.z, "#34d399", 14);
     return true;
@@ -1234,7 +1463,11 @@ export class ShatterspireEngine {
   }
 
   public triggerDash(): boolean {
-    if (this.screen !== "playing" || this.dashCooldown > 0 || this.dashTimer > 0) return false;
+    if (this.screen !== "playing") return false;
+    if (this.dashCooldown > 0 || this.dashTimer > 0) {
+      this.inputBuffer = queueBufferedAction("dash");
+      return false;
+    }
     const stats = computePlayerStats(this.relics, this.profile);
 
     const move = this.getDesiredMoveVector();
@@ -1250,6 +1483,10 @@ export class ShatterspireEngine {
     this.invulnTimer = Math.max(this.invulnTimer, stats.dashIFrameSec);
 
     this.sound.playDash();
+    this.pushSubtitle("sub.dodge");
+    if (!this.accessibility.reducedMotion) {
+      this.cameraFovOffset = Math.max(this.cameraFovOffset, 3.2);
+    }
     this.spawnRingVfx(this.playerPos.x, this.playerPos.z, 0.4, 1.8, "#22d3ee", 0.22);
 
     if (stats.voltDashDamage > 0) {
@@ -1267,7 +1504,7 @@ export class ShatterspireEngine {
 
   public triggerJump(): boolean {
     if (this.screen !== "playing") return false;
-    const grounded = this.playerY <= 0.05;
+    const grounded = canTriggerCoyoteJump(this.playerY, this.coyoteTimer);
     if (!grounded) {
       const stats = computePlayerStats(this.relics, this.profile);
       if (this.airJumpsUsed >= stats.doubleJumpMax) return false;
@@ -1279,6 +1516,7 @@ export class ShatterspireEngine {
       this.spawnSparks(this.playerPos.x, this.playerY, this.playerPos.z, "#67e8f9", 6);
       return true;
     }
+    this.coyoteTimer = 0;
     this.airJumpsUsed = 0;
     this.playerVy = 10.6;
     this.playerY = 0.06;
@@ -1356,26 +1594,50 @@ export class ShatterspireEngine {
     const charges = this.resonance;
     this.resonance = 0;
     this.shatterCooldown = charges > 0 ? 0.85 : 2.3;
+    this.attackSquash = 0.34;
 
     const radius = (3.4 + charges * 1.15) * stats.shatterRadiusMultiplier;
     const damage = Math.round((34 + charges * 36) * stats.shatterDamageMultiplier);
 
     this.sound.playShatter(charges);
+    this.pushSubtitle("sub.super_blast");
+    if (!this.accessibility.reducedMotion) {
+      this.cameraFovOffset = Math.max(this.cameraFovOffset, 4.6);
+    }
+    this.triggerScreenFlash(charges > 0 ? "#fbbf24" : "#38bdf8", charges > 0 ? 0.24 : 0.14);
     this.spawnRingVfx(
       this.playerPos.x,
       this.playerPos.z,
       0.8,
       radius,
       charges > 0 ? "#fbbf24" : "#38bdf8",
-      0.3,
+      0.34,
     );
-    this.spawnSparks(this.playerPos.x, 0.6, this.playerPos.z, charges > 0 ? "#fbbf24" : "#38bdf8", 16);
-    this.screenShake = Math.max(this.screenShake, 0.22 + charges * 0.12);
-    this.hitstopTimer = Math.max(this.hitstopTimer, 0.03 + charges * 0.015);
+    // Secondary ground impact shock ring decal
+    this.spawnRingVfx(
+      this.playerPos.x,
+      this.playerPos.z,
+      0.25,
+      radius * 0.55,
+      "#f8fafc",
+      0.22,
+    );
+    this.spawnSparks(this.playerPos.x, 0.6, this.playerPos.z, charges > 0 ? "#fbbf24" : "#38bdf8", 18);
+    this.addShake(0.24 + charges * 0.12);
+    this.hitstopTimer = Math.max(
+      this.hitstopTimer,
+      computeAttackHitstop({
+        comboStep: 2,
+        isCrit: charges > 0,
+        isShatter: true,
+        resonanceUsed: charges,
+        reducedMotion: this.accessibility.reducedMotion,
+      }),
+    );
 
     for (const enemy of [...this.enemies]) {
       if (circleOverlap(this.playerPos, radius, enemy.pos, enemy.radius)) {
-        this.damageEnemy(enemy, damage, 6.2 + charges * 1.4, true);
+        this.damageEnemy(enemy, damage, 6.2 + charges * 1.4, true, charges > 0, true);
       }
     }
 
@@ -1388,6 +1650,21 @@ export class ShatterspireEngine {
   }
 
   private orientPlayerForAttack(): void {
+    if (this.accessibility.softLockOn && this.enemies.length > 0) {
+      const lockYaw = findSoftLockYaw(
+        this.playerPos,
+        this.playerYaw,
+        this.enemies.map((e) => ({
+          pos: e.pos,
+          hp: e.hp,
+          telegraphing: e.state === "telegraph",
+        })),
+      );
+      if (lockYaw !== null) {
+        this.playerYaw = lockYaw;
+        return;
+      }
+    }
     const move = this.getDesiredMoveVector();
     if (this.pointerWorld) {
       const dx = this.pointerWorld.x - this.playerPos.x;
@@ -1463,10 +1740,12 @@ export class ShatterspireEngine {
       this.dashCooldown = 0;
       this.lastPerfectDashTimestamp = this.elapsedMs;
       this.hitstopTimer = Math.max(this.hitstopTimer, 0.055);
-      this.screenShake = Math.max(this.screenShake, 0.2);
+      this.addShake(0.22);
+      this.triggerScreenFlash("#38bdf8", 0.22);
       this.score += 150;
       this.runXpEarned += 15;
       this.sound.playPerfectDash();
+      this.pushSubtitle("sub.super_dodge");
       this.spawnRingVfx(this.playerPos.x, this.playerPos.z, 0.5, 4.2, "#fbbf24", 0.34);
       this.spawnSparks(this.playerPos.x, 1.0, this.playerPos.z, "#38bdf8", 14);
       this.showBanner("banner.perfect_dash", null, 1.1);
@@ -1482,9 +1761,17 @@ export class ShatterspireEngine {
     }
   }
 
-  private damageEnemy(enemy: EnemyEntity, amount: number, knockback: number, heavy: boolean): void {
+  private damageEnemy(
+    enemy: EnemyEntity,
+    amount: number,
+    knockback: number,
+    heavy: boolean,
+    isCrit = false,
+    isShatter = false,
+  ): void {
     enemy.hp -= amount;
     enemy.hitFlashTimer = 0.12;
+    enemy.flinchTimer = 0.16;
     this.sound.playHit(heavy);
 
     const dx = enemy.pos.x - this.playerPos.x;
@@ -1499,10 +1786,31 @@ export class ShatterspireEngine {
     enemy.vel.x += (dx / dist) * knockback * kbFactor;
     enemy.vel.z += (dz / dist) * knockback * kbFactor;
 
+    const staggerRes = advanceStaggerMeter({
+      current: enemy.staggerValue,
+      threshold: enemy.maxStagger,
+      damage: amount,
+      isHeavy: heavy,
+      isShatter,
+    });
+    enemy.staggerValue = staggerRes.next;
+    if (staggerRes.triggered && enemy.hp > 0 && enemy.archetype !== "training_dummy") {
+      enemy.state = "staggered";
+      enemy.stateTimer = staggerRes.stunSec;
+      this.pushSubtitle("sub.stagger");
+      this.spawnRingVfx(enemy.pos.x, enemy.pos.z, 0.3, enemy.radius * 2.4, "#facc15", 0.28);
+      this.spawnSparks(enemy.pos.x, 1.3, enemy.pos.z, "#facc15", 10);
+    }
+
     this.combo++;
     this.maxCombo = Math.max(this.maxCombo, this.combo);
     this.comboDecayTimer = 3.2;
 
+    this.spawnDamagePopup(enemy.pos.x, 1.85, enemy.pos.z, amount, {
+      isCrit,
+      isSuper: isShatter,
+      color: isShatter ? "#fb923c" : isCrit ? "#fde047" : "#f8fafc",
+    });
     this.spawnSparks(enemy.pos.x, 1.0, enemy.pos.z, heavy ? "#fbbf24" : "#f43f5e", heavy ? 12 : 7);
 
     if (enemy.hp <= 0) {
@@ -1547,7 +1855,8 @@ export class ShatterspireEngine {
       }
     }
 
-    this.spawnSparks(enemy.pos.x, 1.0, enemy.pos.z, "#fb7185", 16);
+    this.spawnSparks(enemy.pos.x, 1.0, enemy.pos.z, "#fb7185", 20);
+    this.spawnSparks(enemy.pos.x, 0.7, enemy.pos.z, "#f59e0b", 8);
     this.spawnRingVfx(enemy.pos.x, enemy.pos.z, 0.3, 1.9, "#fb7185", 0.25);
 
     const stats = computePlayerStats(this.relics, this.profile);
@@ -1576,8 +1885,10 @@ export class ShatterspireEngine {
     this.invulnTimer = 0.55;
     this.combo = 0;
     this.lastHitTimestamp = this.elapsedMs;
-    this.screenShake = Math.max(this.screenShake, 0.3);
+    this.addShake(0.32);
+    this.triggerScreenFlash("#ef4444", 0.3);
     this.sound.playPlayerHurt();
+    this.pushSubtitle("sub.player_hurt");
     this.spawnSparks(this.playerPos.x, 1.0, this.playerPos.z, "#ef4444", 12);
 
     this.analytics.track("player_hit", {
@@ -1650,7 +1961,32 @@ export class ShatterspireEngine {
     }
 
     this.elapsedMs += dt * 1000;
+    const isBossAlive = this.enemies.some(
+      (e) => e.archetype === "warden_boss" || e.archetype === "twilight_boss",
+    );
+    this.sound.setBossActive(isBossAlive);
     this.sound.setCombatIntensity(this.onboardingActive ? 0.25 : Math.min(1, 0.35 + this.wave * 0.14));
+
+    if (this.screenFlashAlpha > 0) {
+      this.screenFlashAlpha = Math.max(0, this.screenFlashAlpha - dt * 2.4);
+      if (this.screenFlashAlpha <= 0.01) {
+        this.screenFlashAlpha = 0;
+        this.screenFlashColor = null;
+      }
+    }
+    for (let i = this.damageNumbers.length - 1; i >= 0; i--) {
+      this.damageNumbers[i].life -= dt;
+      this.damageNumbers[i].yPct -= dt * 14;
+      if (this.damageNumbers[i].life <= 0) {
+        this.damageNumbers.splice(i, 1);
+      }
+    }
+    for (let i = this.subtitles.length - 1; i >= 0; i--) {
+      this.subtitles[i].life -= dt;
+      if (this.subtitles[i].life <= 0) {
+        this.subtitles.splice(i, 1);
+      }
+    }
 
     if (this.timeRemainingSec !== null && !this.onboardingActive) {
       this.timeRemainingSec = Math.max(0, this.timeRemainingSec - dt);
@@ -1673,10 +2009,12 @@ export class ShatterspireEngine {
     }
 
     if (this.hitstopTimer > 0) {
+      this.sound.setMuffle(true);
       this.hitstopTimer -= dt;
       this.updateVfx(dt * 0.35);
       return;
     }
+    this.sound.setMuffle(false);
 
     const stats = computePlayerStats(this.relics, this.profile);
 
@@ -1684,10 +2022,22 @@ export class ShatterspireEngine {
     this.invulnTimer = Math.max(0, this.invulnTimer - dt);
     this.attackCooldown = Math.max(0, this.attackCooldown - dt);
     this.attackAnimTimer = Math.max(0, this.attackAnimTimer - dt);
+    this.attackSquash = Math.max(0, this.attackSquash - dt * 2.8);
     this.whirlwindCooldown = Math.max(0, this.whirlwindCooldown - dt);
     this.whirlwindAnimTimer = Math.max(0, this.whirlwindAnimTimer - dt);
     this.healingCooldown = Math.max(0, this.healingCooldown - dt);
     this.shatterCooldown = Math.max(0, this.shatterCooldown - dt);
+    this.coyoteTimer = this.playerY <= 0.05 ? COYOTE_TIME_SEC : Math.max(0, this.coyoteTimer - dt);
+
+    // Input buffering: fire queued strike/dash right as cooldown expires
+    this.inputBuffer = decayInputBuffer(this.inputBuffer, dt);
+    if (this.inputBuffer.action === "strike" && this.attackCooldown <= 0) {
+      this.inputBuffer = { action: null, timer: 0 };
+      this.triggerStrike();
+    } else if (this.inputBuffer.action === "dash" && this.dashCooldown <= 0 && this.dashTimer <= 0) {
+      this.inputBuffer = { action: null, timer: 0 };
+      this.triggerDash();
+    }
 
     if (this.pendingDoubleStrikeTimer > 0) {
       this.pendingDoubleStrikeTimer -= dt;
@@ -1906,6 +2256,7 @@ export class ShatterspireEngine {
       const e = this.enemies[i];
       if (!e) continue;
       e.hitFlashTimer = Math.max(0, e.hitFlashTimer - dt);
+      e.flinchTimer = Math.max(0, e.flinchTimer - dt);
       if (e.chillTimer && e.chillTimer > 0) {
         e.chillTimer = Math.max(0, e.chillTimer - dt);
       }
@@ -1944,6 +2295,9 @@ export class ShatterspireEngine {
           e.stateTimer = e.telegraphDuration;
           e.telegraphTriggeredEcho = false;
           this.sound.playTelegraph();
+          if (e.archetype === "warden_boss" || e.archetype === "twilight_boss") {
+            this.pushSubtitle("sub.boss_attack");
+          }
         }
       } else if (e.state === "telegraph") {
         e.stateTimer -= dt;
@@ -1951,6 +2305,12 @@ export class ShatterspireEngine {
           this.executeEnemyAttack(e, dx / dist, dz / dist);
           e.state = "cooldown";
           e.stateTimer = e.cooldownDuration;
+        }
+      } else if (e.state === "staggered") {
+        e.stateTimer -= dt;
+        if (e.stateTimer <= 0) {
+          e.state = "chase";
+          e.stateTimer = 0.35;
         }
       } else {
         e.stateTimer -= dt;
@@ -2106,6 +2466,17 @@ export class ShatterspireEngine {
   }
 
   private updateVfx(dt: number): void {
+    for (const t of this.trailPool) {
+      if (!t.active) continue;
+      t.life -= dt;
+      if (t.life <= 0) {
+        t.active = false;
+        t.mesh.visible = false;
+      } else {
+        t.mat.opacity = (t.life / t.maxLife) * 0.78;
+      }
+    }
+
     for (const r of this.ringPool) {
       if (!r.active) continue;
       r.life -= dt;
@@ -2177,6 +2548,12 @@ export class ShatterspireEngine {
     }
 
     if (this.arena) {
+      const runePulse =
+        this.screen === "playing" && !this.accessibility.reducedMotion
+          ? 0.42 + (Math.sin(timeSec * 3.8) * 0.5 + 0.5) * (0.28 + Math.min(0.45, this.combo * 0.04))
+          : 0.45;
+      this.arena.floorMat.emissiveIntensity = runePulse;
+
       const meta = this.arena.shardMeta;
       for (let i = 0; i < meta.length; i++) {
         const m = meta[i];
@@ -2197,9 +2574,10 @@ export class ShatterspireEngine {
     if (this.playerRig) {
       this.playerRig.root.position.set(this.playerPos.x, this.playerY, this.playerPos.z);
 
-      // Squash and stretch on landing & jump
+      // Squash and stretch on landing, jump & heavy swings
       const airStretch = this.playerY > 0.05 ? Math.min(0.14, Math.abs(this.playerVy) * 0.01) : 0;
-      const sy = Math.max(0.75, 1 - this.landingSquash * 0.45 + airStretch);
+      const squashFactor = this.accessibility.reducedMotion ? 0 : this.landingSquash * 0.45 + this.attackSquash * 0.35;
+      const sy = Math.max(0.74, 1 - squashFactor + airStretch);
       const sxz = 1 / Math.sqrt(sy);
       this.playerRig.hipsPivot.scale.set(sxz, sy, sxz);
 
@@ -2270,15 +2648,21 @@ export class ShatterspireEngine {
         e.rig.rightLeg.rotation.x = -eSwing;
       }
 
-      e.rig.bodyMat.emissive.set(e.hitFlashTimer > 0 ? "#ffffff" : "#000000");
-      e.rig.bodyMat.emissiveIntensity = e.hitFlashTimer > 0 ? 1.2 : 0;
+      e.rig.bodyMat.emissive.set(
+        e.hitFlashTimer > 0 ? "#ffffff" : e.state === "staggered" ? "#facc15" : "#000000",
+      );
+      e.rig.bodyMat.emissiveIntensity = e.hitFlashTimer > 0 ? 1.2 : e.state === "staggered" ? 0.55 : 0;
+      e.rig.bodyPivot.rotation.z =
+        e.flinchTimer > 0 ? Math.sin(e.flinchTimer * 45) * 0.18 : 0;
 
       const isTele = e.state === "telegraph";
       e.rig.telegraphOuter.visible = isTele;
       e.rig.telegraphFill.visible = isTele;
+      e.rig.telegraphTicks.visible = isTele;
       if (isTele) {
         const prog = Math.max(0, Math.min(1, 1 - e.stateTimer / e.telegraphDuration));
         e.rig.telegraphFill.scale.setScalar(0.15 + prog * 0.85);
+        e.rig.telegraphTicks.rotation.z = prog * Math.PI * 0.5;
       }
 
       const ratio = Math.max(0, Math.min(1, e.hp / e.maxHp));
@@ -2329,7 +2713,21 @@ export class ShatterspireEngine {
         this.playerPos.z * 0.68 + lookAheadZ * 0.5,
       );
     }
-    this.renderer.render(this.scene, this.camera);
+
+    // Transient FOV kick recovery on Dash & Super Blast
+    this.cameraFovOffset *= 0.86;
+    if (this.cameraFovOffset < 0.05) this.cameraFovOffset = 0;
+    const nextFov = 48 + this.cameraFovOffset;
+    if (Math.abs(this.camera.fov - nextFov) > 0.02) {
+      this.camera.fov = nextFov;
+      this.camera.updateProjectionMatrix();
+    }
+
+    if (this.postProcess) {
+      this.postProcess.render(timeSec, this.graphicsPrefs, this.accessibility.reducedMotion);
+    } else {
+      this.renderer.render(this.scene, this.camera);
+    }
   }
 
   private showBanner(key: string, wave: number | null, duration = 2.0): void {
@@ -2387,6 +2785,7 @@ export class ShatterspireEngine {
       avgFps: this.currentFps,
       low1PctFps: this.low1PctFps,
       avgFrameMs: Number(this.avgFrameMs.toFixed(1)),
+      worstFrameMs: Number(this.worstFrameMs.toFixed(1)),
       drawCalls: this.renderer ? this.renderer.info.render.calls : 0,
       geometries: this.renderer ? this.renderer.info.memory.geometries : 0,
       textures: this.renderer ? this.renderer.info.memory.textures : 0,
@@ -2491,6 +2890,20 @@ export class ShatterspireEngine {
         x: Number(c.pos.x.toFixed(2)),
         z: Number(c.pos.z.toFixed(2)),
       })),
+      damageNumbers: this.damageNumbers.map(({ id, xPct, yPct, amount, isCrit, isHeal, isSuper, color }) => ({
+        id,
+        xPct,
+        yPct,
+        amount,
+        isCrit,
+        isHeal,
+        isSuper,
+        color,
+      })),
+      subtitles: this.subtitles.map(({ id, key }) => ({ id, key })),
+      screenFlashColor: this.screenFlashColor,
+      screenFlashAlpha: Number(this.screenFlashAlpha.toFixed(2)),
+      accessibility: { ...this.accessibility },
       lastHitTimestamp: this.lastHitTimestamp,
       lastPerfectDashTimestamp: this.lastPerfectDashTimestamp,
       runNonce: this.runNonce,
@@ -2598,6 +3011,13 @@ export class ShatterspireEngine {
       (this.sparkInstancedMesh.material as THREE.Material).dispose();
       this.sparkInstancedMesh = null;
     }
+    for (const t of this.trailPool) {
+      t.geo.dispose();
+      t.mat.dispose();
+    }
+    this.trailPool.length = 0;
+    this.postProcess?.dispose();
+    this.postProcess = null;
     for (const r of this.ringPool) {
       r.mat.dispose();
     }

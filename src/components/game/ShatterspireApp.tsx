@@ -47,16 +47,19 @@ import {
   claimAchievement,
   claimDailyLogin,
   createDefaultProfile,
+  DEFAULT_ACCESSIBILITY_SETTINGS,
   equipCharacter,
   equipItem,
   loadLocalProfile,
   migrateProfile,
+  normalizeAccessibilitySettings,
   recordRunCompletion,
   saveLocalProfile,
   upgradeWeaponStat,
 } from "@/game/progression/ProfileStore";
 import { isRtlLocale, translate, type TranslationKey } from "@/i18n";
 import type {
+  AccessibilitySettings,
   CharacterId,
   GameHudSnapshot,
   GraphicsPreferences,
@@ -157,6 +160,11 @@ const INITIAL_HUD: GameHudSnapshot = {
   },
   enemies: [],
   collectibles: [],
+  damageNumbers: [],
+  subtitles: [],
+  screenFlashColor: null,
+  screenFlashAlpha: 0,
+  accessibility: { ...DEFAULT_ACCESSIBILITY_SETTINGS },
   lastHitTimestamp: 0,
   lastPerfectDashTimestamp: 0,
   runNonce: "init",
@@ -388,6 +396,14 @@ export function ShatterspireApp() {
     saveGraphicsPrefs(next);
     engineRef.current?.setGraphicsPreferences(next);
   }, []);
+
+  const handleChangeAccessibility = useCallback(
+    (next: AccessibilitySettings) => {
+      const clean = normalizeAccessibilitySettings(next);
+      persistProfile({ ...profileRef.current, accessibility: clean });
+    },
+    [persistProfile],
+  );
 
   const handleSfx = useCallback(
     (vol: number) => {
@@ -975,10 +991,12 @@ export function ShatterspireApp() {
         <SettingsModal
           locale={locale}
           graphicsPrefs={graphicsPrefs}
+          accessibility={normalizeAccessibilitySettings(profile.accessibility)}
           sfxVolume={sfxVolume}
           musicVolume={musicVolume}
           onChangeLocale={handleChangeLocale}
           onChangeGraphicsPrefs={handleChangeGraphicsPrefs}
+          onChangeAccessibility={handleChangeAccessibility}
           onChangeSfx={handleSfx}
           onChangeMusic={handleMusic}
           onClose={() => setHubModal("none")}

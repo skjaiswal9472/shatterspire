@@ -71,6 +71,42 @@ export function GameHud({
       data-game-wave={hud.wave}
       data-game-score={hud.score}
     >
+      {/* Screen Hit/Dodge Flash Overlay */}
+      {hud.screenFlashColor && hud.screenFlashAlpha > 0.01 && (
+        <div
+          className="pointer-events-none absolute inset-0 z-0 transition-opacity duration-75"
+          style={{
+            backgroundColor: hud.screenFlashColor,
+            opacity: hud.screenFlashAlpha,
+          }}
+        />
+      )}
+
+      {/* Projected Floating Damage Numbers */}
+      {hud.damageNumbers.length > 0 && (
+        <div className="pointer-events-none absolute inset-0 overflow-hidden" data-game-dmg-layer="true">
+          {hud.damageNumbers.map((d) => (
+            <span
+              key={d.id}
+              className={`absolute -translate-x-1/2 -translate-y-1/2 font-mono font-black drop-shadow-[0_2px_4px_rgba(0,0,0,0.95)] ${
+                d.isSuper
+                  ? "text-xl sm:text-2xl"
+                  : d.isCrit
+                    ? "text-lg sm:text-xl"
+                    : "text-sm sm:text-base"
+              }`}
+              style={{
+                left: `${d.xPct}%`,
+                top: `${d.yPct}%`,
+                color: d.color,
+              }}
+            >
+              {d.isHeal ? `+${d.amount}` : d.isCrit ? `${d.amount}!` : d.amount}
+            </span>
+          ))}
+        </div>
+      )}
+
       {/* Top Bar */}
       <div className="flex flex-wrap items-start justify-between gap-2 md:grid md:grid-cols-[1fr_auto_1fr] md:gap-3">
         {/* Top-Left: Integrity, Dash, Resonance, Relics */}
@@ -359,6 +395,22 @@ export function GameHud({
               data-game-interact-prompt={hud.nearbyInteractableKey}
             >
               {translate(locale, hud.nearbyInteractableKey as TranslationKey)}
+            </div>
+          )}
+
+          {hud.subtitles.length > 0 && (
+            <div
+              className="pointer-events-none mx-auto flex flex-col items-center gap-1"
+              data-game-subtitles="active"
+            >
+              {hud.subtitles.map((s) => (
+                <span
+                  key={s.id}
+                  className="rounded-xs border border-sky-400/45 bg-slate-950/90 px-2.5 py-0.5 text-[11px] font-bold tracking-wide text-sky-100 shadow-md"
+                >
+                  {translate(locale, s.key as TranslationKey)}
+                </span>
+              ))}
             </div>
           )}
         </div>

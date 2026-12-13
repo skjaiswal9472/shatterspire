@@ -31,12 +31,38 @@ export interface GraphicsPreferences {
   particleDensity: number; // 0.35 to 1.3
   viewDistance: number; // 70 to 150
   postBloomTint: boolean;
+  bloomEnabled?: boolean;
+  toonOutlines?: boolean;
+  vignetteGrade?: boolean;
+  filmGrain?: boolean;
+}
+
+export interface AccessibilitySettings {
+  shakeIntensity: number; // 0.0 to 1.0
+  flashIntensity: number; // 0.0 to 1.0
+  reducedMotion: boolean;
+  colorblindTelegraphs: boolean;
+  audioSubtitles: boolean;
+  damageNumbers: boolean;
+  softLockOn: boolean;
+}
+
+export interface DamageNumberEvent {
+  id: string;
+  xPct: number;
+  yPct: number;
+  amount: number;
+  isCrit: boolean;
+  isHeal?: boolean;
+  isSuper?: boolean;
+  color: string;
 }
 
 export interface PerformanceMetrics {
   avgFps: number;
   low1PctFps: number;
   avgFrameMs: number;
+  worstFrameMs?: number;
   drawCalls: number;
   geometries: number;
   textures: number;
@@ -314,6 +340,7 @@ export interface PlayerProfile {
   equippedSkin: string;
   activeMissionId: string;
   stats: PlayerStatsSummary;
+  accessibility?: AccessibilitySettings;
   history: Array<{
     missionId: string;
     outcome: "victory" | "defeat";
@@ -416,6 +443,11 @@ export interface GameHudSnapshot {
   };
   enemies: EnemyHudSummary[];
   collectibles: CollectibleHudSummary[];
+  damageNumbers: DamageNumberEvent[];
+  subtitles: Array<{ id: string; key: string }>;
+  screenFlashColor: string | null;
+  screenFlashAlpha: number;
+  accessibility: AccessibilitySettings;
   lastHitTimestamp: number;
   lastPerfectDashTimestamp: number;
   runNonce: string;

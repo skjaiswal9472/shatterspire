@@ -1,7 +1,6 @@
 import type {
   AchievementDefinition,
   CharacterDefinition,
-  CharacterId,
   EquipmentDefinition,
   MissionReward,
   PlayerProfile,

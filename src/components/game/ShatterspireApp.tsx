@@ -182,9 +182,15 @@ export function ShatterspireApp() {
   const [webglError, setWebglError] = useState(false);
 
   const localeRef = useRef(locale);
-  localeRef.current = locale;
   const profileRef = useRef(profile);
-  profileRef.current = profile;
+
+  useEffect(() => {
+    localeRef.current = locale;
+  }, [locale]);
+
+  useEffect(() => {
+    profileRef.current = profile;
+  }, [profile]);
 
   const persistProfile = useCallback((next: PlayerProfile, syncToServer = true) => {
     setProfile(next);
@@ -227,34 +233,41 @@ export function ShatterspireApp() {
   }, []);
 
   useEffect(() => {
-    // Load local profile & graphics prefs immediately, then reconcile with server profile if newer
-    const prefs = loadGraphicsPrefs();
-    setGraphicsPrefs(prefs);
-    engineRef.current?.setGraphicsPreferences(prefs);
-
+    let cancelled = false;
+    // Hydrate local profile & graphics prefs asynchronously post-mount, then reconcile with server profile if newer
     const local = loadLocalProfile();
-    setProfile(local);
-    profileRef.current = local;
-    engineRef.current?.setProfile(local);
+    void Promise.resolve().then(() => {
+      if (cancelled) return;
+      const prefs = loadGraphicsPrefs();
+      setGraphicsPrefs(prefs);
+      engineRef.current?.setGraphicsPreferences(prefs);
+
+      setProfile(local);
+      profileRef.current = local;
+      engineRef.current?.setProfile(local);
+    });
 
     fetch("/api/profile")
       .then((r) => r.json())
       .then((data: { profile?: Partial<PlayerProfile> | null }) => {
-        if (data?.profile) {
-          const remote = migrateProfile(data.profile);
-          if (
-            remote.stats.totalRuns >= local.stats.totalRuns &&
-            remote.currencies.gold + remote.level * 1000 >=
-              local.currencies.gold + local.level * 1000
-          ) {
-            setProfile(remote);
-            profileRef.current = remote;
-            saveLocalProfile(remote);
-            engineRef.current?.setProfile(remote);
-          }
+        if (cancelled || !data?.profile) return;
+        const remote = migrateProfile(data.profile);
+        if (
+          remote.stats.totalRuns >= local.stats.totalRuns &&
+          remote.currencies.gold + remote.level * 1000 >=
+            local.currencies.gold + local.level * 1000
+        ) {
+          setProfile(remote);
+          profileRef.current = remote;
+          saveLocalProfile(remote);
+          engineRef.current?.setProfile(remote);
         }
       })
       .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   useEffect(() => {
